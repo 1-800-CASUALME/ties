@@ -21,6 +21,12 @@ public enum PersonGrouper {
     /// The primary is the member carrying the most channels, ties going to the oldest card: it is
     /// the row research runs as, so the one that already knows the most about them wins.
     public static func group(people: [Person], channels: [Channel]) -> [PersonGroup] {
+        // One row per id before anything else, so the partition is structural: the same person
+        // twice in the input would otherwise come back twice inside one group, and the store
+        // inserts a proposal's members rather than upserting them — the pass would throw and roll
+        // back. `Store.allPeople()` cannot produce a duplicate; a hand-assembled list can.
+        var idsSeen: Set<String> = []
+        let people = people.filter { idsSeen.insert($0.id).inserted }
         let count = people.count
         guard count > 1 else { return [] }
 
@@ -79,8 +85,13 @@ public enum PersonGrouper {
                 case .url: continue   // a shared link is a workplace as often as a person
                 }
             }
+            // A real name, not whatever is being shown: `Person.init` falls back to the
+            // organization for `displayName`, so two nameless cards for one employer would key on
+            // that employer twice over and merge on it alone — the name half of "name *and*
+            // organization" quietly becoming the organization again.
             let name = NameMatcher.normalize(person.displayName)
-            if !name.isEmpty, let organization = normalizedOrganization(person.organization) {
+            let named = !NameMatcher.normalize("\(person.givenName) \(person.familyName)").isEmpty
+            if named, !name.isEmpty, let organization = normalizedOrganization(person.organization) {
                 namesWithOrganization.append((index, "\(name)|\(organization)"))
             }
         }

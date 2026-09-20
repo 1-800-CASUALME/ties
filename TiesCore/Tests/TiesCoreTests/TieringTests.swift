@@ -33,6 +33,15 @@ private func signals(_ p: Person, daysAgo: Double?, interactions: Int) -> LocalS
     let p = person(); var t = TierThresholds(); t.closeDays = 10
     #expect(Tiering.tier(person: p, channels: [phone(p)], signals: signals(p, daysAgo: 30, interactions: 1), thresholds: t, now: now) == .known)
 }
+// The thresholds are a line, and a line has two sides: both are pinned so that moving the stepper
+// to "talked in the last 90 days" cannot quietly mean 89 or 91.
+@Test func theCloseThresholdsAreInclusive() {
+    let p = person()
+    #expect(Tiering.tier(person: p, channels: [phone(p)], signals: signals(p, daysAgo: 90, interactions: 1), now: now) == .close)
+    #expect(Tiering.tier(person: p, channels: [phone(p)], signals: signals(p, daysAgo: 91, interactions: 1), now: now) == .known)
+    #expect(Tiering.tier(person: p, channels: [phone(p)], signals: signals(p, daysAgo: 400, interactions: 10), now: now) == .close)
+    #expect(Tiering.tier(person: p, channels: [phone(p)], signals: signals(p, daysAgo: 400, interactions: 9), now: now) == .known)
+}
 @Test func estimateReadsLikeASentence() {
     #expect(ResearchEstimate.estimate(people: 214, mode: .quick, concurrency: 2, lookupsPerPerson: 1).summary == "about 18 minutes, 214 lookups")
     #expect(ResearchEstimate.estimate(people: 4, mode: .quick, concurrency: 2, lookupsPerPerson: 0).summary == "about 20 seconds")

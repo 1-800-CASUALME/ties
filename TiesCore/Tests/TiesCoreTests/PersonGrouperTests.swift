@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 @testable import TiesCore
 
 @Test func joinsOnPhoneEmailOrNameWithOrganization() {
@@ -28,6 +29,28 @@ import Foundation
     #expect(PersonGrouper.normalizedOrganization("Acme Ltd.") == PersonGrouper.normalizedOrganization("ACME"))
     #expect(PersonGrouper.normalizedOrganization("شركة النور") == PersonGrouper.normalizedOrganization("النور"))
     #expect(PersonGrouper.normalizedOrganization("") == nil)
+    #expect(PersonGrouper.normalizedOrganization("Ltd.") == nil)   // all legal form, no company
+    #expect(PersonGrouper.normalizedOrganization(nil) == nil)
+}
+
+// `Person.init` falls back to the organization when there is no name, so a nameless card shows
+// its employer. Two of those must not join on it: that is the organization matching alone, which
+// is the half of the rule the "and" exists to prevent.
+@Test func aNamelessCardNeverJoinsOnTheOrganizationAlone() {
+    let a = Person(givenName: "", familyName: "", organization: "Acme Ltd")
+    let b = Person(givenName: "", familyName: "", organization: "ACME")
+    #expect(a.displayName == "Acme Ltd")
+    #expect(PersonGrouper.group(people: [a, b], channels: []).isEmpty)
+}
+
+// The same row handed in twice would otherwise come back twice inside one group, and the store
+// inserts a proposal's members rather than upserting them: the whole pass would throw.
+@Test func theSamePersonTwiceIsStillOnePerson() {
+    let a = Person(givenName: "Sara", familyName: "Ahmed", organization: "Acme")
+    let b = Person(givenName: "Sara", familyName: "Ahmed", organization: "Acme")
+    let groups = PersonGrouper.group(people: [a, a, b], channels: [])
+    #expect(groups.count == 1)
+    #expect(groups[0].memberIds.sorted() == [a.id, b.id].sorted())
 }
 
 // A wrong merge costs more than a missed one, so the two cases most likely to produce one are
@@ -89,4 +112,60 @@ import Foundation
 
     try store.replaceProposedGroups([PersonGroup(memberIds: [a.id, c.id], joinedBy: .email)])
     #expect(try store.groups().map { Set($0.memberIds) } == [Set([a.id, c.id])])
+}
+
+// The user split {a, b} — a landline two people in one house share. Later a and c turn out to be
+// true duplicates on a shared email, and b still shares the landline with c, so the grouper hands
+// over the whole chain every pass. Dropping it whole would mean the a–c join nobody ever rejected
+// could never land, which is the same permanent bar from the other side.
+@Test func onlyTheEdgeTheUserSplitIsDropped() throws {
+    let store = try Store.inMemory()
+    let a = Person(givenName: "Sara", familyName: "Ahmed"), b = Person(givenName: "Noura", familyName: "Ahmed")
+    let c = Person(givenName: "Sara", familyName: "A")
+    try store.upsertPeople([a, b, c], channels: [])
+    try store.replaceProposedGroups([PersonGroup(id: "g1", memberIds: [a.id, b.id], joinedBy: .phone)])
+    try store.splitGroup(id: "g1")
+
+    try store.replaceProposedGroups([PersonGroup(id: "g2", memberIds: [a.id, b.id, c.id], joinedBy: .phone)])
+    let groups = try store.groups()
+    #expect(groups.count == 1)
+    #expect(groups[0].memberIds == [a.id, c.id])   // member order held, so a is still the primary
+    #expect(groups[0].id != "g2")                  // not the group that was proposed, so not its id
+    #expect(try store.groupsByPerson()[b.id] == nil)
+}
+
+// A remnant row is not merely inert. `researchChannels` resolves a person's group from any one of
+// their rows, so a confirmed leftover from a group whose other member was deleted can be picked
+// over the person's live group — researching them against half their channels, which is the one
+// thing the group exists to prevent. The next proposal pass sweeps it.
+@Test func aRemnantIsSweptSoResearchSeesTheWholeGroup() throws {
+    let store = try Store.inMemory()
+    let a = Person(givenName: "Sara", familyName: "Ahmed"), b = Person(givenName: "Sara", familyName: "Ahmed")
+    let c = Person(givenName: "Sara", familyName: "Ahmed")
+    try store.upsertPeople([a, b, c], channels: [
+        Channel(personId: a.id, kind: .phone, value: "+966500000001", normalized: "+966500000001"),
+        Channel(personId: c.id, kind: .email, value: "s@x.com", normalized: "s@x.com"),
+    ])
+    try store.replaceProposedGroups([PersonGroup(id: "g1", memberIds: [a.id, b.id], joinedBy: .phone)])
+    try store.confirmGroup(id: "g1")
+    try store.deletePerson(id: b.id)
+
+    try store.replaceProposedGroups([PersonGroup(id: "g2", memberIds: [a.id, c.id], joinedBy: .email)])
+    let remnants = try store.writer.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM personGroup WHERE groupId = ?", arguments: ["g1"])
+    }
+    #expect(remnants == 0)
+    #expect(try store.researchChannels(personId: a.id).map(\.normalized).sorted() == ["+966500000001", "s@x.com"])
+}
+
+// A split is an answer about two people, so it means nothing once one of them is gone.
+@Test func deletingAPersonForgetsTheirSplits() throws {
+    let store = try Store.inMemory()
+    let a = Person(givenName: "Sara", familyName: "Ahmed"), b = Person(givenName: "Sara", familyName: "Ahmed")
+    try store.upsertPeople([a, b], channels: [])
+    try store.replaceProposedGroups([PersonGroup(id: "g1", memberIds: [a.id, b.id], joinedBy: .phone)])
+    try store.splitGroup(id: "g1")
+    #expect(try store.splitPairs().count == 1)
+    try store.deletePerson(id: b.id)
+    #expect(try store.splitPairs().isEmpty)
 }

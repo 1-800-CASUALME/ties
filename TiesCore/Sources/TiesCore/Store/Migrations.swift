@@ -169,7 +169,14 @@ enum Migrations {
                 t.column("personA", .text).notNull().references("person", onDelete: .cascade)
                 t.column("personB", .text).notNull().references("person", onDelete: .cascade)
                 t.primaryKey(["personA", "personB"])
+                // The sort is the whole key: a row written the other way round would be looked up
+                // and missed, and the split would stop holding with nothing to see. A convention
+                // the schema does not enforce is one nobody notices breaking.
+                t.check(sql: "personA < personB")
             }
+            // The primary key indexes `personA` only, so without this the `personB` cascade scans
+            // the table on every delete — `personGroup` carries the same index for the same reason.
+            try db.create(index: "personGroupSplit_personB", on: "personGroupSplit", columns: ["personB"])
         }
 
         return migrator
