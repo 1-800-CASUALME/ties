@@ -21,7 +21,7 @@ public struct FactChecker: Sendable {
     /// fact: the flags are only meaningful in order, so a list of the wrong length can't be
     /// trusted to line up, and a wrongly marked fact is worse than an unchecked one.
     public func check(_ facts: ProfileFacts, pages: [SourcePage]) async throws -> ProfileFacts {
-        let flattened = facts.companies + facts.achievements + facts.certificates + facts.experience
+        let flattened = facts.sourcedFacts
         guard !flattened.isEmpty else { return facts }
 
         let data = try await provider.complete(

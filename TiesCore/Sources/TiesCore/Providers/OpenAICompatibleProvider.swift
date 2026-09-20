@@ -13,7 +13,7 @@ public struct OpenAICompatibleProvider: AIProvider {
     public let spec: ProviderSpec
     private let baseURL: String
     private let apiKey: String?
-    private let model: String
+    private let modelId: String
     private let extraHeaders: [String: String]
     private let client: any HTTPClient
 
@@ -28,10 +28,13 @@ public struct OpenAICompatibleProvider: AIProvider {
         self.spec = spec
         self.baseURL = baseURL
         self.apiKey = apiKey
-        self.model = model
+        self.modelId = model
         self.extraHeaders = extraHeaders
         self.client = client
     }
+
+    /// The model every request names.
+    public var model: String? { modelId }
 
     public func complete(
         system: String,
@@ -64,7 +67,7 @@ public struct OpenAICompatibleProvider: AIProvider {
         }
 
         var body: [String: Any] = [
-            "model": model,
+            "model": modelId,
             "messages": [
                 ["role": "system", "content": system],
                 ["role": "user", "content": user],

@@ -42,3 +42,7 @@ mcp:
 	  cp TiesCore/.build/release/ties-mcp "$$HOME/Library/Application Support/Ties/bin/ties-mcp"; \
 	  echo "ties-mcp -> $$HOME/Library/Application Support/Ties/bin/ties-mcp"; \
 	fi
+
+.PHONY: bench-routing
+bench-routing:
+	set -o pipefail; cd TiesCore && swift test --filter RoutingBench 2>&1 | grep -E "bench:|passed|failed"

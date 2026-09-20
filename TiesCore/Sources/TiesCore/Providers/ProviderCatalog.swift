@@ -15,6 +15,7 @@ public enum ProviderCatalog {
             transport: .openAIChat, tier: .freeCloud,
             defaultBaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
             defaultModel: "gemini-2.5-flash",
+            defaultFastModel: "gemini-2.5-flash-lite",
             apiKeyURL: "https://aistudio.google.com/apikey"
         ),
         ProviderSpec(
@@ -22,6 +23,7 @@ public enum ProviderCatalog {
             transport: .openAIChat, tier: .freeCloud,
             defaultBaseURL: "https://api.groq.com/openai/v1",
             defaultModel: "openai/gpt-oss-120b",
+            defaultFastModel: "llama-3.1-8b-instant",
             apiKeyURL: "https://console.groq.com/keys"
         ),
         ProviderSpec(
@@ -29,11 +31,13 @@ public enum ProviderCatalog {
             transport: .openAIChat, tier: .freeCloud,
             defaultBaseURL: "https://openrouter.ai/api/v1",
             defaultModel: "openai/gpt-oss-120b:free",
+            defaultFastModel: "openai/gpt-oss-20b:free",
             apiKeyURL: "https://openrouter.ai/keys"
         ),
         ProviderSpec(
             id: "claude-cli", name: "Claude Code", logo: "claude-cli",
             transport: .claudeCLI, tier: .cli,
+            defaultModel: "sonnet", defaultFastModel: "haiku",
             detect: .executable("claude"), needsAPIKey: false
         ),
         ProviderSpec(
@@ -89,13 +93,15 @@ public enum ProviderCatalog {
             transport: .openAIChat, tier: .paidCloud,
             defaultBaseURL: "https://api.openai.com/v1",
             defaultModel: "gpt-4.1-mini",
+            defaultFastModel: "gpt-4.1-nano",
             apiKeyURL: "https://platform.openai.com/api-keys"
         ),
         ProviderSpec(
             id: "anthropic", name: "Anthropic", logo: "anthropic",
             transport: .anthropic, tier: .paidCloud,
             defaultBaseURL: "https://api.anthropic.com",
-            defaultModel: "claude-haiku-4-5-20251001",
+            defaultModel: "claude-sonnet-5",
+            defaultFastModel: "claude-haiku-4-5",
             apiKeyURL: "https://console.anthropic.com/settings/keys"
         ),
         ProviderSpec(
@@ -117,6 +123,7 @@ public enum ProviderCatalog {
             transport: .openAIChat, tier: .paidCloud,
             defaultBaseURL: "https://api.mistral.ai/v1",
             defaultModel: "mistral-small-latest",
+            defaultFastModel: "mistral-small-latest",
             apiKeyURL: "https://console.mistral.ai/api-keys"
         ),
         ProviderSpec(

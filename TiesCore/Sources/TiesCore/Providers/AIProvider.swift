@@ -61,6 +61,10 @@ extension ProviderError {
 /// one call rather than growing a per-provider method of its own.
 public protocol AIProvider: Sendable {
     var spec: ProviderSpec { get }
+    /// The model this provider calls, recorded on every `Profile` it writes so a fast answer
+    /// and a deep one can be told apart later. `nil` for a provider with no model to name
+    /// (on-device, or a CLI that picks its own).
+    var model: String? { get }
     /// One model call constrained to a schema: returns the raw bytes of the JSON object the
     /// model produced, for the caller to decode.
     ///
@@ -78,6 +82,8 @@ public protocol AIProvider: Sendable {
 }
 
 extension AIProvider {
+    public var model: String? { nil }
+
     /// The extraction call every provider shares: ask for the profile-facts schema, decode
     /// what comes back with the tolerant decoder.
     public func extractChunk(system: String, user: String) async throws -> ProfileFacts {

@@ -12,15 +12,18 @@ public struct AnthropicProvider: AIProvider {
 
     public let spec: ProviderSpec
     private let apiKey: String
-    private let model: String
+    private let modelId: String
     private let client: any HTTPClient
 
     public init(spec: ProviderSpec, apiKey: String, model: String, client: any HTTPClient) {
         self.spec = spec
         self.apiKey = apiKey
-        self.model = model
+        self.modelId = model
         self.client = client
     }
+
+    /// The model every request names.
+    public var model: String? { modelId }
 
     public func complete(
         system: String,
@@ -34,7 +37,7 @@ public struct AnthropicProvider: AIProvider {
 
         let schema = try SchemaJSON.value(schemaJSON)
         let body: [String: Any] = [
-            "model": model,
+            "model": modelId,
             "max_tokens": 1_500,
             "system": system,
             "messages": [["role": "user", "content": user]],
