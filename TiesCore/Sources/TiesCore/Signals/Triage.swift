@@ -34,6 +34,8 @@ public struct Recency: Sendable, Equatable {
 /// address book person by person: each source is asked once, sweeps its store with a single
 /// indexed query, and hands back a table the service looks people up in (design §3).
 public protocol TriageSource: Sendable {
+    /// The collector id ("messages", "whatsapp") the progress line names while this source is
+    /// being swept, and the one `SourceCollector` already answers with.
     var id: String { get }
     /// Keys are lowercased handles as the store knows them (E.164 phones and emails for Messages,
     /// JIDs for WhatsApp — `handles(for:)` maps a person's channels to them).
@@ -79,6 +81,11 @@ public struct TriageService: Sendable {
                 byPerson[personId] = byPerson[personId].map { $0.merged(with: found) } ?? found
             }
         }
+
+        // A run the caller has walked away from must not look like a finished one: the sweeps
+        // above are the slow part, and a cancellation that arrived during them would otherwise
+        // be reported as a pass that simply found nobody.
+        try Task.checkCancellation()
 
         // Stable order, so a pass over the same stores writes the same rows in the same order.
         let rows = byPerson.keys.sorted().map { (personId: $0, recency: byPerson[$0] ?? Recency()) }

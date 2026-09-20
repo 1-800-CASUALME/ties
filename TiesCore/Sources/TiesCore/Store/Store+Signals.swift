@@ -99,13 +99,18 @@ extension Store {
                     existing.interactions = recency.interactions
                     try existing.update(db)
                 } else {
-                    try SignalRow(
+                    var fresh = try SignalRow(
                         LocalSignals(
                             personId: personId,
                             lastContact: recency.lastContact,
                             interactions: recency.interactions
                         )
-                    ).insert(db)
+                    )
+                    // No collection pass has run for this person: the row holds two numbers a
+                    // sweep counted, not signals anybody collected, and dating it now would tell
+                    // the pass that follows there was nothing left to read.
+                    fresh.collectedAt = .distantPast
+                    try fresh.insert(db)
                 }
             }
         }

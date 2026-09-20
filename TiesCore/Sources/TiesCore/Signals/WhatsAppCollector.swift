@@ -408,6 +408,12 @@ extension WhatsAppCollector: TriageSource {
     /// wrote it (`ZFROMJID`), and every message of a one-to-one session counts for the person on
     /// the other end, whichever direction it went. A group session's messages count only for
     /// their authors, so the user's own line to the room belongs to nobody.
+    ///
+    /// "One-to-one" is `sessionIds`' own rule, spelled in SQL: a session is a group when Core
+    /// Data says so or when its address is a group address, and every other session is direct.
+    /// Testing `ZSESSIONTYPE = 0` instead would lose every store that leaves the column NULL or
+    /// numbers its session kinds differently — both directions of such a chat carry no
+    /// `ZFROMJID`, so the person would read as never having been spoken to at all.
     public func triage() async throws -> [String: Recency] {
         // Ask first: without Full Disk Access the store's own existence is hidden, so opening it
         // first would report a missing store where access is what is missing.
@@ -421,10 +427,12 @@ extension WhatsAppCollector: TriageSource {
         return try await readSweep(from: snapshot)
     }
 
-    /// The addresses WhatsApp would know this person by: their phone numbers as JIDs. An email
-    /// address is not a WhatsApp address, so it is not one of them.
+    /// The addresses WhatsApp would know this person by: their phone numbers as JIDs, lowercased
+    /// the way the sweep keys them. An email address is not a WhatsApp address, so it is not one
+    /// of them.
     public func handles(for channels: [Channel]) -> [String] {
-        channels.filter { $0.kind == .phone }.compactMap { Self.jid(forPhone: $0.normalized) }
+        channels.filter { $0.kind == .phone }
+            .compactMap { Self.jid(forPhone: $0.normalized)?.lowercased() }
     }
 
     private func readSweep(from snapshot: SourceSnapshot) async throws -> [String: Recency] {
@@ -444,7 +452,9 @@ extension WhatsAppCollector: TriageSource {
                 SELECT COALESCE(m.ZFROMJID, s.ZCONTACTJID) AS jid, MAX(m.ZMESSAGEDATE) AS last,
                        SUM(CASE WHEN m.ZMESSAGEDATE >= ? THEN 1 ELSE 0 END) AS recent
                 FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
-                WHERE m.ZFROMJID IS NOT NULL OR s.ZSESSIONTYPE = 0
+                WHERE m.ZFROMJID IS NOT NULL
+                   OR (COALESCE(s.ZSESSIONTYPE, 0) <> 1
+                       AND (s.ZCONTACTJID IS NULL OR s.ZCONTACTJID NOT LIKE '%\(Self.groupSuffix)'))
                 GROUP BY jid
                 """,
             arguments: [window.timeIntervalSinceReferenceDate]
