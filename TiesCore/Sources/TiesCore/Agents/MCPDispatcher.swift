@@ -97,7 +97,11 @@ public struct MCPDispatcher: Sendable {
                 // in the result so the model reads them and can act on what they say.
                 return .result(Self.toolError(error.message))
             } catch {
-                return .result(Self.toolError("Ties could not answer that: \(error)"))
+                // The detail goes to the log, not to the client: a database error carries SQL
+                // and column names, and this client is a program that reads everything it is
+                // told and may act on it.
+                FileHandle.standardError.write(Data("ties-mcp: \(name) failed: \(error)\n".utf8))
+                return .result(Self.toolError("Ties could not answer that."))
             }
 
         default:

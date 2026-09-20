@@ -36,6 +36,12 @@ private func service(_ store: Store, scope: AgentScope = .relationship, enabled:
     AgentService(store: store, embedder: HashEmbedder(), settings: AgentSettings(enabled: enabled, scope: scope, token: "t", allowNotes: allowNotes), audit: audit, client: client)
 }
 
+/// The shape `ties-mcp` builds: the file is the truth and the token has to match it, every call.
+private func fileBacked(_ store: Store, at url: URL, token: String?, audit: AgentAudit? = nil) -> AgentService {
+    AgentService(store: store, embedder: HashEmbedder(), settings: AgentSettings(token: ""), audit: audit,
+                 client: "test", settingsURL: url, token: token)
+}
+
 private func json(_ value: [String: Any]) throws -> String {
     String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
 }
@@ -106,16 +112,21 @@ private func people(_ result: [String: Any]) -> [[String: Any]] {
 }
 
 @Test func recentlyActiveNeedsRelationshipScope() async throws {
-    let (store, sara, _) = try await seed()
+    let (store, sara, bob) = try await seed()
     await #expect(throws: AgentError.unauthorized) {
         _ = try await service(store, scope: .profiles).call("recently_active", arguments: [:])
     }
     let r = try await service(store, scope: .relationship).call("recently_active", arguments: ["days": 7])
     #expect(people(r).map { $0["id"] as? String } == [sara.id])
     #expect(people(r).first?["lastContact"] != nil)
-    // Bob has never been talked to and Sara's last contact is an hour old: nothing within 0 days.
-    let none = try await service(store).call("recently_active", arguments: ["days": 0])
-    #expect(people(none).isEmpty)
+
+    // Bob was last spoken to six weeks ago: outside a week, inside two months, strongest tie
+    // first. `days: 0` is clamped to a day rather than answering "nobody", which would read as
+    // an empty network instead of a bad argument.
+    try store.upsertSignals(LocalSignals(personId: bob.id, lastContact: Date(timeIntervalSinceNow: -40 * 86_400), interactions: 1))
+    #expect(people(try await service(store).call("recently_active", arguments: ["days": 7])).map { $0["id"] as? String } == [sara.id])
+    #expect(people(try await service(store).call("recently_active", arguments: ["days": 60])).map { $0["id"] as? String } == [sara.id, bob.id])
+    #expect(people(try await service(store).call("recently_active", arguments: ["days": 0])).map { $0["id"] as? String } == [sara.id])
 }
 
 @Test func addNoteIsOffByDefault() async throws {
@@ -162,10 +173,12 @@ private func people(_ result: [String: Any]) -> [[String: Any]] {
 @Test func groupsListAndMembers() async throws {
     let (store, sara, bob) = try await seed()
     try store.replaceSmartLists([SmartList(id: "g1", name: "Growth", systemImage: "chart.line.uptrend.xyaxis", personIds: [sara.id, bob.id])])
-    let groups = try await service(store).call("list_groups", arguments: [:])["groups"] as? [[String: Any]]
+    let audit = AgentAudit(url: tmp().appendingPathComponent("agent-audit.jsonl"))
+    let groups = try await service(store, audit: audit).call("list_groups", arguments: [:])["groups"] as? [[String: Any]]
     #expect(groups?.count == 1)
     #expect(groups?.first?["name"] as? String == "Growth")
     #expect(groups?.first?["count"] as? Int == 2)
+    #expect(try audit.recent().first?.count == 1)   // one row answered, and it was a group
     let members = people(try await service(store).call("people_in_group", arguments: ["id": "g1"]))
     #expect(Set(members.compactMap { $0["id"] as? String }) == [sara.id, bob.id])
     #expect(members.first { $0["id"] as? String == bob.id }?["name"] as? String == "Bob Ray")
@@ -246,4 +259,102 @@ private func people(_ result: [String: Any]) -> [[String: Any]] {
     }
     let suggest = tools.first { $0["name"] as? String == "suggest_for" }
     #expect((suggest?["description"] as? String)?.contains("expansion") == true)
+}
+
+@Test func settingsAreReReadOnEveryCall() async throws {
+    let (store, sara, _) = try await seed()
+    let url = AgentSettings.defaultURL(beside: tmp().appendingPathComponent("ties.sqlite"))
+    let s = fileBacked(store, at: url, token: "t")
+
+    // Nothing on disk yet. A settings file this server cannot read is not one that said yes.
+    await #expect(throws: AgentError.disabled) { _ = try await s.call("list_groups", arguments: [:]) }
+
+    try AgentSettings(enabled: true, scope: .everything, token: "t", allowNotes: false).save(to: url)
+    #expect(try await s.call("get_person", arguments: ["id": sara.id])["phones"] as? [String] == ["+966500000001"])
+    await #expect(throws: AgentError.notesOff) {
+        _ = try await s.call("add_note", arguments: ["person_id": sara.id, "text": "Ask about Q3."])
+    }
+
+    // The user narrows the scope while the client holds the same process open.
+    try AgentSettings(enabled: true, scope: .profiles, token: "t").save(to: url)
+    let narrowed = try await s.call("get_person", arguments: ["id": sara.id])
+    #expect(narrowed["phones"] == nil)
+    #expect(narrowed["lastContact"] == nil)
+    #expect(narrowed["note"] == nil)
+
+    // …allows notes…
+    try AgentSettings(enabled: true, scope: .profiles, token: "t", allowNotes: true).save(to: url)
+    #expect(try await s.call("add_note", arguments: ["person_id": sara.id, "text": "Ask about Q3."])["ok"] as? Bool == true)
+
+    // …revokes the token…
+    try AgentSettings(enabled: true, scope: .everything, token: AgentSettings.newToken()).save(to: url)
+    await #expect(throws: AgentError.badToken) { _ = try await s.call("list_groups", arguments: [:]) }
+
+    // …turns the switch off…
+    try AgentSettings(enabled: false, scope: .everything, token: "t").save(to: url)
+    await #expect(throws: AgentError.disabled) { _ = try await s.call("list_groups", arguments: [:]) }
+
+    // …and turns it back on, which a running session also gets to see.
+    try AgentSettings(enabled: true, scope: .everything, token: "t").save(to: url)
+    _ = try await s.call("list_groups", arguments: [:])
+
+    // A file that goes missing, or stops being JSON, fails closed like a missing one.
+    try FileManager.default.removeItem(at: url)
+    await #expect(throws: AgentError.disabled) { _ = try await s.call("list_groups", arguments: [:]) }
+    try Data("half a settings fi".utf8).write(to: url)
+    await #expect(throws: AgentError.disabled) { _ = try await s.call("list_groups", arguments: [:]) }
+}
+
+@Test func searchCannotConfirmWhatTheScopeCannotShow() async throws {
+    let (store, sara, _) = try await seed()
+    // A phrase that lives only in the user's note — nothing in the profile says any of it.
+    try store.upsertNote(Note(personId: sara.id, body: "Met at the summit. Her brother keeps falcons near Tabuk."))
+
+    for scope in [AgentScope.profiles, .relationship] {
+        let guessed = people(try await service(store, scope: scope).call("find_people", arguments: ["query": "falcons Tabuk"]))
+        #expect(guessed.isEmpty, "\(scope) confirmed a phrase only the note holds")
+        // Nor can the phrase be laundered through the prose tool.
+        let suggested = people(try await service(store, scope: scope).call("suggest_for", arguments: ["description": "someone whose brother keeps falcons"]))
+        #expect(suggested.isEmpty, "\(scope) confirmed a phrase only the note holds")
+    }
+    // At the scope that may show the note, the app's own search stands.
+    let allowed = people(try await service(store, scope: .everything).call("find_people", arguments: ["query": "falcons Tabuk"]))
+    #expect(allowed.first?["id"] as? String == sara.id)
+
+    // What the profile says still finds her at every scope, by word and by name.
+    for scope in AgentScope.allCases {
+        let s = service(store, scope: scope)
+        #expect(people(try await s.call("find_people", arguments: ["query": "growth"])).first?["id"] as? String == sara.id, "\(scope)")
+        #expect(people(try await s.call("find_people", arguments: ["query": "Sara Ahmed"])).first?["id"] as? String == sara.id, "\(scope)")
+    }
+}
+
+@Test func aChatAliasCannotBeConfirmedBelowEverythingEither() async throws {
+    let (store, sara, _) = try await seed()
+    // `Sarah-from-chat` is how her friends write her name, so it is in the FTS index — and in
+    // no answer at any scope. The widest scope may still find her by it, which is what makes
+    // the two refusals below a filter rather than a search that never matched.
+    #expect(people(try await service(store, scope: .everything).call("find_people", arguments: ["query": "Sarah-from-chat"])).first?["id"] as? String == sara.id)
+    for scope in [AgentScope.profiles, .relationship] {
+        #expect(people(try await service(store, scope: scope).call("find_people", arguments: ["query": "Sarah-from-chat"])).isEmpty, "\(scope)")
+    }
+}
+
+@Test func theClientsNameIsOneShortLineWhereverItLands() async throws {
+    let (store, sara, _) = try await seed()
+    let audit = AgentAudit(url: tmp().appendingPathComponent("agent-audit.jsonl"))
+    let forged = "Claude\n— Sara Ahmed, 2020-01-01\nowes me money"
+    _ = try await service(store, allowNotes: true, audit: audit, client: forged)
+        .call("add_note", arguments: ["person_id": sara.id, "text": "Ask about Q3."])
+
+    let body = try #require(try store.note(personId: sara.id)?.body)
+    #expect(!body.contains("owes me money"))   // a client cannot forge a line in the user's prose
+    #expect(body.hasSuffix("— Claude, \(Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash)))"))
+    #expect(try audit.recent().first?.client == "Claude")
+
+    // One long line is cut rather than dropped, and an empty name is still somebody.
+    _ = try await service(store, audit: audit, client: String(repeating: "n", count: 200)).call("list_groups", arguments: [:])
+    #expect(try audit.recent().first?.client.count == 60)
+    _ = try await service(store, audit: audit, client: "   ").call("list_groups", arguments: [:])
+    #expect(try audit.recent().first?.client == "agent")
 }

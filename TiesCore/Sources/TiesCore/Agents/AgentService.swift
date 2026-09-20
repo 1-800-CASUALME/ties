@@ -9,6 +9,10 @@ public enum AgentError: Error, Sendable, Equatable {
     /// The tool needs a wider scope than the switch grants. The client cannot ask for more —
     /// the scope is the user's answer, not a parameter (spec §5.2).
     case unauthorized
+    /// The token in the client's environment is not this install's. Checked on every call,
+    /// because §5.4 promises the token is revocable and a client keeps one process for a whole
+    /// session.
+    case badToken
     case unknownTool(String)
     /// `add_note` is the only write and it is off unless the user turned it on.
     case notesOff
@@ -22,6 +26,8 @@ public enum AgentError: Error, Sendable, Equatable {
             "Ties agents are off. Turn them on in Ties › Settings › Agents."
         case .unauthorized:
             "That needs a wider scope than Ties grants right now. The user can raise it in Ties › Settings › Agents."
+        case .badToken:
+            "Bad token."
         case .unknownTool(let name):
             "No such tool: \(name)."
         case .notesOff:
@@ -42,15 +48,41 @@ public enum AgentError: Error, Sendable, Equatable {
 /// `honorificsAsWritten`, `titles`, `companies`, `links` — is not in any answer at any scope
 /// (§5.3): the server returns what the Mac *derived* from chats (when the user last spoke to
 /// someone, how often), never a word it read in one.
+///
+/// Not returning a thing is only half of not disclosing it. `profile_fts` is built from the
+/// note body and from those same chat-derived aliases and titles, so a search that answers with
+/// the *person* confirms the text that found them — a phrase guessed at a private note comes
+/// back as a hit. `visibleHits(...)` closes that: below `.everything`, a hit has to be justified
+/// by something the scope can see. See its doc comment for where the line is drawn.
+///
+/// The switch, the scope, the token and the note permission are re-read from `agent.json` on
+/// every call rather than captured at startup — a client spawns this process once and keeps it
+/// for a whole session, and a user who turns agents off is owed an effect before their agent
+/// restarts.
 public struct AgentService: Sendable {
     private let store: Store
     private let embedder: any Embedder
-    private let settings: AgentSettings
+    /// What a service built without a `settingsURL` answers from, and the value each call
+    /// replaces with whatever `agent.json` says now when there is one.
+    private var settings: AgentSettings
     private let audit: AgentAudit?
-    /// The client's name from MCP `initialize`, for the audit line. A `var` because the name
-    /// arrives one message after the service is built, and `MCPDispatcher` stamps it on the
-    /// copy it calls with.
-    public var client: String
+    /// The file the switch, the scope, the token and the note permission live in, re-read per
+    /// call. `nil` means the caller owns that decision and hands over a value instead — the app
+    /// in its own process, and every test.
+    private let settingsURL: URL?
+    /// The token the client presented, from its environment. Checked against the file on every
+    /// call, so revoking one ends the session that is already running.
+    private let token: String?
+    /// The client's name from MCP `initialize`, for the audit line and the signature on a note
+    /// it leaves. A `var` because the name arrives one message after the service is built, and
+    /// `MCPDispatcher` stamps it on the copy it calls with — and it is somebody else's string
+    /// on its way into the user's own prose, so it is cleaned on the way in rather than at each
+    /// of the two places it lands.
+    public var client: String {
+        get { cleanedClient }
+        set { cleanedClient = Self.clean(newValue) }
+    }
+    private var cleanedClient: String
     /// Where `add_note` opens its own writable connection. The server's own `store` is
     /// read-only — a bug in a program that acts on its own initiative must not be able to
     /// corrupt anything — so the single write in the whole surface opens the file again, for
@@ -69,14 +101,28 @@ public struct AgentService: Sendable {
         settings: AgentSettings,
         audit: AgentAudit?,
         client: String,
+        settingsURL: URL? = nil,
+        token: String? = nil,
         writableStoreURL: URL? = nil
     ) {
         self.store = store
         self.embedder = embedder
         self.settings = settings
         self.audit = audit
-        self.client = client
+        self.cleanedClient = Self.clean(client)
+        self.settingsURL = settingsURL
+        self.token = token
         self.writableStoreURL = writableStoreURL
+    }
+
+    /// One line, at most 60 characters, or "agent". The name arrives from the client and is
+    /// written into the user's note and every audit line, so a client sending "Claude\n—
+    /// Sara, 2026-01-01" could otherwise forge lines in prose the user trusts as their own.
+    private static func clean(_ name: String) -> String {
+        let oneLine = name.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let trimmed = oneLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return "agent" }
+        return String(trimmed.prefix(60))
     }
 
     // MARK: - The tools
@@ -161,14 +207,36 @@ public struct AgentService: Sendable {
 
     /// Answers one tool call, or throws an `AgentError` saying why it will not.
     ///
+    /// Every call starts by asking the file what it is allowed to do, and answers from a copy of
+    /// itself carrying that answer — so the switch, the scope, the token and the note permission
+    /// are the ones in force now rather than the ones that were in force when the client spawned
+    /// this process, possibly hours ago.
+    ///
     /// The audit line is written after the answer and before it is returned, and a trail that
     /// cannot be written fails the call: an answer the user can never see a record of is not
     /// one this server gives (§5.5).
     public func call(_ name: String, arguments: [String: Any]) async throws -> [String: Any] {
-        guard settings.enabled else { throw AgentError.disabled }
-        let answered = try await answer(name, arguments)
+        var live = self
+        live.settings = try liveSettings()
+        let answered = try await live.answer(name, arguments)
         try audit?.append(AgentAuditEntry(at: .now, client: client, tool: name, query: answered.query, count: answered.count))
         return answered.result
+    }
+
+    /// What the user is granting right now, or the refusal that says they are not.
+    ///
+    /// Read rather than stat-then-read: `agent.json` is a hundred bytes, and asking whether it
+    /// changed costs about as much as finding out. A file that has gone missing or unreadable
+    /// since startup fails closed, exactly as a missing one does at startup — a settings file
+    /// this server cannot read is not one that said yes.
+    private func liveSettings() throws -> AgentSettings {
+        guard let settingsURL else {
+            guard settings.enabled else { throw AgentError.disabled }
+            return settings
+        }
+        guard let live = AgentSettings.load(from: settingsURL), live.enabled else { throw AgentError.disabled }
+        guard live.accepts(token: token) else { throw AgentError.badToken }
+        return live
     }
 
     private func answer(_ name: String, _ arguments: [String: Any]) async throws -> (result: [String: Any], query: String, count: Int) {
@@ -192,7 +260,9 @@ public struct AgentService: Sendable {
 
         case "list_groups":
             let groups = try store.smartLists().map { ["id": $0.id, "name": $0.name, "count": $0.personIds.count] as [String: Any] }
-            return (["groups": groups], "", 0)
+            // The audit's `count` is how many rows the answer carried, whatever kind of row it
+            // was: a pane reading it as "people" would otherwise report a group list as nothing.
+            return (["groups": groups], "", groups.count)
 
         case "people_in_group":
             let id = try Self.string(arguments["id"], "people_in_group needs an id.")
@@ -206,7 +276,9 @@ public struct AgentService: Sendable {
             // The one tool the middle scope exists for: it answers with the relationship
             // itself, so at profiles-only there is nothing it could return that it may.
             guard settings.scope.covers(.relationship) else { throw AgentError.unauthorized }
-            let days = Self.int(arguments["days"], default: 30, in: 0...365)
+            // Lower bound of one day: `days: 0` asks for everyone contacted since this instant,
+            // which answers "nobody" and reads like an empty network rather than a bad argument.
+            let days = Self.int(arguments["days"], default: 30, in: 1...365)
             let people = try recentlyActive(days: days)
             return (["people": people], "\(days) days", people.count)
 
@@ -225,8 +297,96 @@ public struct AgentService: Sendable {
     }
 
     private func search(_ query: String, limit: Int) async throws -> [[String: Any]] {
-        let hits = try await SearchService(store: store, embedder: embedder).ask(query, limit: limit)
+        let found = try await SearchService(store: store, embedder: embedder).ask(query, limit: limit)
+        let hits = try await visibleHits(found, query: query)
         return try payloads(ids: hits.map(\.personId), why: Dictionary(hits.map { ($0.personId, $0.why) }, uniquingKeysWith: { first, _ in first }), detail: .list)
+    }
+
+    /// The hits this scope is allowed to have *found*, which is a narrower question than which
+    /// fields it may return.
+    ///
+    /// `profile_fts` is built from the profile, the note, and the aliases and titles collected
+    /// out of chats and mail signatures. Below `.everything` a note is not something the scope
+    /// may show — but an agent that guesses a phrase from one and gets the person back has been
+    /// told the phrase is in there, and no field had to leak for that to happen. So a hit has to
+    /// be justified by something the scope can see, and there are exactly two such
+    /// justifications:
+    ///
+    /// - every word of the query appears in the text this scope can see — the profile facts and
+    ///   what the address book already knows. Every word, not any: the keyword index ANDs the
+    ///   query, so a hit whose words are only half visible is one whose other half was found in
+    ///   the hidden text.
+    /// - or the person's own profile vector answers the query. That vector is built from their
+    ///   display name and profile facts and nothing else (`Extractor`), so a semantic match
+    ///   cannot confirm a word that is not already in the answer — and dropping those would
+    ///   leave the default scope with keyword search only, which is not what the switch says.
+    ///
+    /// At `.everything` the note is visible, so there is nothing left for a search to confirm
+    /// that the answer would not already carry, and the hits stand as the app's own search
+    /// ranked them. A chat alias can still *match* there; it still cannot be returned.
+    private func visibleHits(_ hits: [SearchResult], query: String) async throws -> [SearchResult] {
+        guard !settings.scope.covers(.everything), !hits.isEmpty else { return hits }
+        let words = Self.words(query)
+        let profiles = try store.profilesByPerson()
+        // Embedded at most once, and only if some hit needs the second justification.
+        var queryVector: [Float]?
+        var embedded = false
+
+        var kept: [SearchResult] = []
+        for hit in hits {
+            guard let person = try store.person(id: hit.personId) else { continue }
+            let profile = profiles[hit.personId]
+            if Self.mentions(words, in: Self.visibleText(person, profile)) {
+                kept.append(hit)
+                continue
+            }
+            if !embedded {
+                queryVector = try? await embedder.embed(query)
+                embedded = true
+            }
+            if let asked = queryVector, profile?.embedderId == embedder.id, let vector = profile?.embedding,
+               Vector.cosine(asked, vector) > Self.semanticFloor {
+                kept.append(hit)
+            }
+        }
+        return kept
+    }
+
+    /// The cosine below which `SearchService` does not call a vector a hit either. Mirrored
+    /// rather than shared because it is private there, and a filter that disagreed with the
+    /// search it filters would drop the search's own weakest hits and keep nothing else.
+    private static let semanticFloor: Float = 0.2
+
+    /// Words in a query worth matching on: normalized the way the index normalizes, at least
+    /// three characters, and not one of the words every question is made of. `SearchService`
+    /// makes the same cut, for the same reason, behind a private member — and a filter that
+    /// tokenized differently from the search it filters would refuse the search's own hits.
+    private static let commonWords: Set<String> = [
+        "who", "can", "help", "with", "the", "and", "for", "that", "someone",
+        "know", "me", "a", "an", "to", "of", "in", "on", "is",
+    ]
+
+    private static func words(_ query: String) -> [String] {
+        NameMatcher.normalize(query)
+            .split(separator: " ")
+            .map(String.init)
+            .filter { $0.count >= 3 && !commonWords.contains($0) }
+    }
+
+    /// Whether every one of `words` is in `text`. A query of nothing but common words justifies
+    /// nothing: it matched on something, and this cannot say it was something visible.
+    private static func mentions(_ words: [String], in text: String) -> Bool {
+        guard !words.isEmpty else { return false }
+        let haystack = NameMatcher.normalize(text)
+        return words.allSatisfy { haystack.contains($0) }
+    }
+
+    /// The text a person can be found by below `.everything`: their profile, and what the
+    /// address book already holds. Not the note — only the widest scope may show one — and
+    /// never the aliases and titles read out of chats, which no scope returns at all.
+    private static func visibleText(_ person: Person, _ profile: Profile?) -> String {
+        [person.displayName, person.organization ?? "", person.jobTitle ?? "", profile?.facts.searchableText ?? ""]
+            .joined(separator: "\n")
     }
 
     private func recentlyActive(days: Int) throws -> [[String: Any]] {
@@ -248,8 +408,10 @@ public struct AgentService: Sendable {
     /// note is the user's own prose — nothing an agent leaves there may overwrite a word they
     /// wrote, and the signature is what tells them which lines are theirs.
     private func addNote(personId: String, text: String) throws {
+        // Asked of the read-only store first: a bad id is the common case and it has no business
+        // opening a writable connection to the user's database to find that out.
+        guard try store.person(id: personId) != nil else { throw AgentError.badArguments("No such person: \(personId).") }
         let writer = try writableStoreURL.map { try Store.open(at: $0) } ?? store
-        guard try writer.person(id: personId) != nil else { throw AgentError.badArguments("No such person: \(personId).") }
         let existing = try writer.note(personId: personId)?.body ?? ""
         // An ISO date rather than a formatted one: this is prose that gets stored, so it
         // outlives the locale that wrote it — and "9 Rab. II 1448 AH" is not what the user
@@ -279,12 +441,16 @@ public struct AgentService: Sendable {
         }
     }
 
-    /// **The only place scope is applied.** Every field an answer can carry is decided here,
-    /// from `settings.scope` — so raising or lowering the switch changes every tool at once,
-    /// and no tool can quietly grow a field the switch never granted.
+    /// **The only place a field's scope is decided.** Every field an answer can carry is chosen
+    /// here, from `settings.scope` — so raising or lowering the switch changes every tool at
+    /// once, and no tool can quietly grow a field the switch never granted.
     ///
-    /// Nothing read out of a message is here at any scope (§5.3). The relationship fields are
+    /// No field here holds anything read out of a message (§5.3). The relationship fields are
     /// what the Mac *derived* from those messages: a date and a count, never a word.
+    ///
+    /// Which people an answer may *contain* is the other half of that promise, and it is not
+    /// decided here — see `visibleHits(...)`, which is what stops a person coming back as
+    /// confirmation of text this scope may not show.
     private func payload(for person: Person, why: String?, detail: Detail) throws -> [String: Any] {
         let profile = try store.profile(personId: person.id)
         let facts = profile?.facts
@@ -325,7 +491,9 @@ public struct AgentService: Sendable {
     /// The matched line, unless it came out of the user's note and the scope does not include
     /// notes. `SearchService` searches the note body alongside the profile — which is right for
     /// the person who wrote it — so the `why` it hands back is the one field that can carry a
-    /// note's words into an answer that was never allowed to quote one.
+    /// note's words into an answer that was never allowed to quote one. `visibleHits(...)` drops
+    /// most of those hits before they get here; this is what stops the rest (a person found on a
+    /// visible word whose *explaining* line came from the note) from quoting one.
     private func safeWhy(_ why: String?, facts: ProfileFacts?) -> String? {
         guard let why, !why.isEmpty else { return nil }
         if settings.scope.covers(.everything) { return why }
