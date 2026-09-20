@@ -19,7 +19,7 @@ Native macOS 15+, SwiftUI, one local SQLite file, MIT licensed.
 3. Ties is not signed with a Developer ID yet, so macOS blocks the first launch. Which message you
    get depends on the Mac:
    - **"Ties" is damaged and can't be opened.** That is the quarantine flag macOS puts on a
-     download, not a broken file. Run `xattr -d com.apple.quarantine /Applications/Ties.app` once,
+     download, not a broken file. Run `xattr -dr com.apple.quarantine /Applications/Ties.app` once,
      then open Ties the normal way.
    - **"Ties" can't be opened because Apple cannot check it.** Open **System Settings → Privacy &
      Security**, scroll down to the **"Ties" was blocked** row and click **Open Anyway**.

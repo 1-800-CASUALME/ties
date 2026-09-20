@@ -10,8 +10,9 @@ git tag v0.3.0 && git push origin v0.3.0
 
 Without signing secrets the workflow builds exactly as it always has: ad-hoc signed, not notarized,
 so the download needs the first-launch step the README describes. The five secrets below turn that
-into a release that opens with a double-click. Each signing step is skipped when its secret is
-missing, so adding them later changes nothing else.
+into a release that opens with a double-click. Signing is skipped unless `DEVELOPER_ID_P12` is set,
+and notarization unless all three notary secrets are — a half-configured key is skipped, not a
+failed release — so adding the secrets later changes nothing else.
 
 ## Secrets
 
@@ -29,7 +30,7 @@ The workflow imports the certificate into a throwaway keychain, reads the identi
 `security find-identity`, and exports it as `SIGNING_IDENTITY` for the build script. Everything is
 deleted again when the job ends.
 
-To sign a build on your own Mac, export the same three names by hand:
+To sign a build on your own Mac, export the same four names by hand:
 
 ```sh
 export SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"

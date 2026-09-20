@@ -7,13 +7,14 @@ permissions:
 jobs:
   release:
     runs-on: macos-26
-    # Secrets cannot be referenced from a step-level `if:`, so the ones that decide whether this
-    # release is signed and notarized are lifted into the job environment and the guards below
-    # test those instead. NOTARY_ISSUER_ID is here because build-dmg.sh reads it straight from the
-    # environment. See "Using secrets in GitHub Actions" in the Actions docs, under `if:`.
+    # Secrets cannot be referenced from a step-level `if:`, so the guards test two booleans derived
+    # from them here instead. Only the booleans and the two identifiers the build script reads live
+    # at job level; the certificate and the private key are named in the step that uses them and
+    # nowhere else, so no other step — the release upload included — is handed them.
     # https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions
     env:
-      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+      HAS_SIGNING: ${{ secrets.DEVELOPER_ID_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER_ID != '' && secrets.NOTARY_KEY_P8 != '' }}
       NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
       NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
     steps:
@@ -24,10 +25,12 @@ jobs:
 
       # No Developer ID configured means the next two steps are skipped, SIGNING_IDENTITY stays
       # unset, and build-dmg.sh signs ad-hoc exactly as it did before. The DMG still ships; it
-      # just needs the first-launch step the README describes.
+      # just needs the first-launch step the README describes. A half-configured notary key is
+      # skipped the same way rather than failing the release.
       - name: Import Developer ID certificate
-        if: ${{ env.DEVELOPER_ID_P12 != '' }}
+        if: env.HAS_SIGNING == 'true'
         env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
         run: |
           set -euo pipefail
@@ -50,7 +53,7 @@ jobs:
           echo "SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
       - name: Write the notary API key
-        if: ${{ env.DEVELOPER_ID_P12 != '' && env.NOTARY_KEY_ID != '' }}
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
         env:
           NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
         run: |
@@ -64,12 +67,16 @@ jobs:
       # The runner is thrown away, but a key on disk outliving the step it was written for is a
       # habit worth not having.
       - name: Remove the signing material
-        if: ${{ always() }}
+        if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/ties-signing.keychain-db" 2> /dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/ties-signing.keychain-db"
 
-      - uses: softprops/action-gh-release@v2
+      # Two upload steps rather than one, because the first-launch note is only true while the
+      # build is unsigned. Once a Developer ID is configured it would be wrong, so it goes away.
+      - name: Publish the release (unsigned build)
+        if: env.HAS_SIGNING != 'true'
+        uses: softprops/action-gh-release@v2
         with:
           files: build/Ties.dmg
           generate_release_notes: true
@@ -77,14 +84,21 @@ jobs:
           body: |
             ## First launch
 
-            Until a Developer ID is configured for this repository the download is not notarized,
-            and macOS blocks it. If macOS says **"Ties" is damaged and can't be opened**, that is
-            the quarantine flag on the download and not a broken file — run this once:
+            This build is not signed with a Developer ID, so macOS blocks it. If macOS says
+            **"Ties" is damaged and can't be opened**, that is the quarantine flag on the download
+            and not a broken file — run this once:
 
             ```sh
-            xattr -d com.apple.quarantine /Applications/Ties.app
+            xattr -dr com.apple.quarantine /Applications/Ties.app
             ```
 
             If it says **"Ties" can't be opened because Apple cannot check it**, open **System
             Settings → Privacy & Security**, scroll to the **"Ties" was blocked** row and click
             **Open Anyway**. Right-click → Open stopped offering a way through in macOS 15.
+
+      - name: Publish the release
+        if: env.HAS_SIGNING == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/Ties.dmg
+          generate_release_notes: true

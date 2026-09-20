@@ -17,16 +17,25 @@ clean:
 	rm -rf build Ties.xcodeproj TiesCore/.build
 
 # The MCP server is a separate SwiftPM product, not part of the Xcode target, so it has to be
-# built and copied in by hand. `run` gains it as a prerequisite here rather than up at the `run`
-# rule itself: a target can collect prerequisites from more than one rule, and keeping the whole
-# addition in one place at the end of the file keeps it out of everyone else's way.
+# built and copied in by hand. Copying into the app breaks the seal xcodebuild left, and an app
+# that fails `codesign --verify` gets no Full Disk Access at all, so the bundle is re-signed
+# ad-hoc afterwards — with `--entitlements`, because `--force` re-signs from scratch and would
+# otherwise drop Contacts and network access. Expect to re-grant Full Disk Access: an ad-hoc
+# signature has a new identity every time, which the README already warns about.
+# `run` gains this as a prerequisite here rather than up at the `run` rule itself: a target can
+# collect prerequisites from more than one rule, and keeping the whole addition in one place at
+# the end of the file keeps it out of everyone else's way.
 .PHONY: mcp
 run: mcp
 DEBUG_APP := build/DerivedData/Build/Products/Debug/Ties.app
+SIGN_ADHOC := codesign --force --sign - --entitlements Ties/Ties.entitlements
 mcp:
 	cd TiesCore && swift build -c release --product ties-mcp
 	@if [ -d "$(DEBUG_APP)" ]; then \
 	  cp TiesCore/.build/release/ties-mcp "$(DEBUG_APP)/Contents/MacOS/ties-mcp"; \
+	  $(SIGN_ADHOC) "$(DEBUG_APP)/Contents/MacOS/ties-mcp"; \
+	  $(SIGN_ADHOC) "$(DEBUG_APP)"; \
+	  codesign --verify --strict --deep "$(DEBUG_APP)"; \
 	  echo "ties-mcp -> $(DEBUG_APP)/Contents/MacOS/ties-mcp"; \
 	else \
 	  mkdir -p "$$HOME/Library/Application Support/Ties/bin"; \
