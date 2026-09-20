@@ -19,6 +19,22 @@ public final class Store: Sendable {
         return Store(writer: pool)
     }
 
+    /// Opens an existing database file for reading only — for a second process (the MCP server)
+    /// that answers questions from the same file the app is writing to, without ever being the
+    /// one that changes it. `busyMode` waits briefly rather than failing the moment the app holds
+    /// a write lock.
+    public static func openReadOnly(at url: URL) throws -> Store {
+        var config = Configuration()
+        config.readonly = true
+        config.busyMode = .timeout(2)
+        let pool = try DatabasePool(path: url.path, configuration: config)
+        // A reader cannot migrate. An older file is the app's to bring forward on its next launch.
+        guard try pool.read({ db in try Migrations.migrator.hasCompletedMigrations(db) }) else {
+            throw StoreError.schemaBehind
+        }
+        return Store(writer: pool)
+    }
+
     /// An in-memory database, primarily for tests.
     public static func inMemory() throws -> Store {
         let queue = try DatabaseQueue()
@@ -82,4 +98,11 @@ public final class Store: Sendable {
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(entries)
     }
+}
+
+/// Why a `Store` could not be opened.
+public enum StoreError: Error, Sendable {
+    /// The file on disk is older than the migrations this build knows about, and the opener is a
+    /// reader with no business migrating it.
+    case schemaBehind
 }

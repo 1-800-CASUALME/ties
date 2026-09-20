@@ -202,7 +202,8 @@ public actor Extractor {
                 confidence: confidence,
                 providerId: provider.spec.id,
                 model: nil,
-                embedding: embedding
+                embedding: embedding,
+                embedderId: embedder.id
             )
             try store.upsertProfile(profile)
             try store.setJob(kind: .extract, personId: personId, state: .done)

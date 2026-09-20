@@ -87,7 +87,7 @@ private func makeStore() throws -> Store { try Store.inMemory() }
     #expect(try s.ftsSearch("plumbing").isEmpty)
     try s.upsertNote(Note(personId: p.id, body: "Met at plumbing conference", updatedAt: .now))
     #expect(try s.ftsSearch("plumbing").map(\.personId) == [p.id])
-    #expect(try s.allEmbeddings().first?.vector == [0.1, 0.2])
+    #expect(try s.allEmbeddings(embedderId: nil).first?.vector == [0.1, 0.2])
     try s.deletePerson(id: p.id)
     #expect(try s.profile(personId: p.id) == nil)
     #expect(try s.ftsSearch("growth").isEmpty)

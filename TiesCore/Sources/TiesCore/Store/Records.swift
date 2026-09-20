@@ -10,6 +10,7 @@ extension Evidence.Kind: DatabaseValueConvertible {}
 extension SourcePage.Kind: DatabaseValueConvertible {}
 extension Job.Kind: DatabaseValueConvertible {}
 extension Job.State: DatabaseValueConvertible {}
+extension PersonGroup.Join: DatabaseValueConvertible {}
 
 // MARK: - Simple record conformances
 
@@ -177,6 +178,9 @@ struct ProfileRow: Codable, FetchableRecord, PersistableRecord {
     var model: String?
     var extractedAt: Date
     var embedding: Data?
+    /// Which embedder wrote `embedding` — `nil` on rows from before v4, whose vectors nobody
+    /// can safely claim.
+    var embedderId: String?
 
     static func encodeEmbedding(_ v: [Float]) -> Data {
         v.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -186,7 +190,7 @@ struct ProfileRow: Codable, FetchableRecord, PersistableRecord {
         d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     }
 
-    init(personId: String, facts: String, confidence: Double, providerId: String, model: String?, extractedAt: Date, embedding: Data?) {
+    init(personId: String, facts: String, confidence: Double, providerId: String, model: String?, extractedAt: Date, embedding: Data?, embedderId: String?) {
         self.personId = personId
         self.facts = facts
         self.confidence = confidence
@@ -194,6 +198,7 @@ struct ProfileRow: Codable, FetchableRecord, PersistableRecord {
         self.model = model
         self.extractedAt = extractedAt
         self.embedding = embedding
+        self.embedderId = embedderId
     }
 
     init(_ profile: Profile) throws {
@@ -204,6 +209,7 @@ struct ProfileRow: Codable, FetchableRecord, PersistableRecord {
         self.model = profile.model
         self.extractedAt = profile.extractedAt
         self.embedding = profile.embedding.map(Self.encodeEmbedding)
+        self.embedderId = profile.embedderId
     }
 
     func asProfile() throws -> Profile {
@@ -215,7 +221,45 @@ struct ProfileRow: Codable, FetchableRecord, PersistableRecord {
             providerId: providerId,
             model: model,
             extractedAt: extractedAt,
-            embedding: embedding.map(Self.decodeEmbedding)
+            embedding: embedding.map(Self.decodeEmbedding),
+            embedderId: embedderId
         )
+    }
+}
+
+// MARK: - PersonGroupRow
+
+/// Storage representation of `PersonGroup`: one row per member, since a group is a set of people
+/// and SQLite has no array type. `position` holds the member's place in `memberIds`, so the
+/// primary (position 0) survives the round trip.
+struct PersonGroupRow: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "personGroup"
+
+    var groupId: String
+    var personId: String
+    /// The member's index in `PersonGroup.memberIds`; 0 is the primary.
+    var position: Int
+    var joinedBy: PersonGroup.Join
+    var confirmed: Bool
+
+    init(groupId: String, personId: String, position: Int, joinedBy: PersonGroup.Join, confirmed: Bool) {
+        self.groupId = groupId
+        self.personId = personId
+        self.position = position
+        self.joinedBy = joinedBy
+        self.confirmed = confirmed
+    }
+
+    /// The rows for one group, in member order.
+    static func rows(for group: PersonGroup) -> [PersonGroupRow] {
+        group.memberIds.enumerated().map { position, personId in
+            PersonGroupRow(
+                groupId: group.id,
+                personId: personId,
+                position: position,
+                joinedBy: group.joinedBy,
+                confirmed: group.confirmed
+            )
+        }
     }
 }
