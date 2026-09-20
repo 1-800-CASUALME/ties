@@ -280,6 +280,7 @@ final class AppModel {
         Keychain.deleteAll()
         cache.clear()
         clearSettings()
+        forgetAgents()
 
         try store.deleteEverything()
     }
@@ -641,5 +642,71 @@ final class AppModel {
             collectors.append(collector)
         }
         return SignalCollector(store: store, collectors: collectors)
+    }
+
+    // MARK: - Agents
+
+    /// The switch, the scope, the token and the note permission that `ties-mcp` obeys (MCP
+    /// design §5), kept in `agent.json` beside the database rather than in `UserDefaults`: the
+    /// server is a separate process that never sees the app's defaults.
+    ///
+    /// Read once here and written through by Settings › Agents. The server re-reads the file
+    /// before every call, so what this pane saves reaches an agent that is already running —
+    /// there is nothing here that needs the app, or the agent, restarted.
+    ///
+    /// Loaded as a default value rather than in `init` because that is all it takes: with no
+    /// file yet this is an off switch and a token held only in memory, and nothing is written
+    /// until the pane saves. That is "generated on first need" — a launch that never opens the
+    /// pane leaves no `agent.json` behind, and one that has a file keeps the token in it rather
+    /// than minting a new one over the config the user has already pasted into their agent.
+    var agentSettings = AppModel.loadAgentSettings()
+
+    /// The trail the server appends a line to per call and Settings › Agents reads back. A
+    /// value rather than a connection: a path and two file operations.
+    let agentAudit = AgentAudit(url: AgentAudit.defaultURL(beside: Store.defaultURL))
+
+    /// The server inside this app bundle, or `nil` when this build has none — `make mcp` is
+    /// what puts it in `Contents/MacOS`, and until it does there is no command for an agent's
+    /// config file to name.
+    var mcpExecutableURL: URL? { Bundle.main.url(forAuxiliaryExecutable: "ties-mcp") }
+
+    /// Writes the settings out, answering with why it couldn't rather than failing quietly: a
+    /// privacy switch that says one thing while the file says another is the worst outcome
+    /// this pane has. Called by every control as it is touched — a settings pane has no
+    /// "done", and the next call an agent makes is what reads the file.
+    @discardableResult
+    func saveAgentSettings() -> String? {
+        do {
+            try agentSettings.save(to: AppModel.agentSettingsURL)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Replaces the token, which is what revoking one means: `AgentSettings.accepts(token:)`
+    /// compares against exactly this string, so an agent still holding the old one is refused
+    /// on its very next call.
+    @discardableResult
+    func revokeAgentToken() -> String? {
+        agentSettings.token = AgentSettings.newToken()
+        return saveAgentSettings()
+    }
+
+    /// Forgets the switch, the scope, the token and the trail — the agent half of "Delete
+    /// Everything". The questions in that trail are the user's own questions about their
+    /// friends, so they go with the rows they were asked about.
+    private func forgetAgents() {
+        try? FileManager.default.removeItem(at: AppModel.agentSettingsURL)
+        try? agentAudit.clear()
+        agentSettings = AgentSettings(token: AgentSettings.newToken())
+    }
+
+    private static var agentSettingsURL: URL { AgentSettings.defaultURL(beside: Store.defaultURL) }
+
+    /// What `agent.json` says, or — with no file, or one that cannot be read — an off switch
+    /// and a token nothing has been given yet.
+    private static func loadAgentSettings() -> AgentSettings {
+        AgentSettings.load(from: agentSettingsURL) ?? AgentSettings(token: AgentSettings.newToken())
     }
 }
