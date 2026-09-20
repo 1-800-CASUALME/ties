@@ -24,6 +24,12 @@ public final class Store: Sendable {
     /// one that changes it. `busyMode` waits briefly rather than failing the moment the app holds
     /// a write lock.
     public static func openReadOnly(at url: URL) throws -> Store {
+        // A read-only open of a path with nothing at it fails as a bare SQLite "unable to open
+        // database file", which is the same message a permissions problem gives. Saying which it
+        // is here is the difference between "point me at the app's database" and a bug report.
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw StoreError.missingFile
+        }
         var config = Configuration()
         config.readonly = true
         config.busyMode = .timeout(2)
@@ -101,8 +107,11 @@ public final class Store: Sendable {
 }
 
 /// Why a `Store` could not be opened.
-public enum StoreError: Error, Sendable {
+public enum StoreError: Error, Equatable, Sendable {
     /// The file on disk is older than the migrations this build knows about, and the opener is a
     /// reader with no business migrating it.
     case schemaBehind
+    /// There is no database at that path. A reader never creates one — the app owns the file, and
+    /// an empty database invented here would answer every question with nothing.
+    case missingFile
 }

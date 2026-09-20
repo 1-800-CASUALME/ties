@@ -66,3 +66,61 @@ import Foundation
     #expect(try readOnly.allPeople().count == 1)
     #expect(throws: (any Error).self) { try readOnly.upsertPeople([Person(givenName: "B", familyName: "Y")], channels: []) }
 }
+
+// The store side of what `PersonEditView.reembed` does to a hand-typed profile: a manual save
+// leaves `embedderId` nil, and the vector that lands later is useless to search unless the
+// re-embed names its space too. Without that line the person is invisible to `ask` forever.
+@Test func reembeddingAHandEditedProfileNamesItsSpace() async throws {
+    let store = try Store.inMemory()
+    let p = Person(givenName: "Sara", familyName: "Ahmed"); try store.upsertPeople([p], channels: [])
+    let facts = ProfileFacts(occupation: "Plumber", canHelpWith: ["pipes"])
+    try store.upsertProfile(Profile(personId: p.id, facts: facts, confidence: 1, providerId: "manual"))
+
+    let embedder = HashEmbedder()
+    #expect(try store.allEmbeddings(embedderId: embedder.id).isEmpty)
+
+    var latest = try #require(try store.profile(personId: p.id))
+    latest.embedding = try await embedder.embed(facts.searchableText)
+    latest.embedderId = embedder.id
+    try store.upsertProfile(latest)
+
+    #expect(try store.allEmbeddings(embedderId: embedder.id).map(\.personId) == [p.id])
+    #expect(try store.embedderIds() == [embedder.id: 1])
+}
+
+// The grouper regroups from nothing every pass, so it keeps re-finding the evidence behind a join
+// the user already confirmed. Its proposal must not overwrite that answer with an unconfirmed one.
+@Test func aConfirmedGroupSurvivesBeingProposedAgain() throws {
+    let store = try Store.inMemory()
+    let a = Person(givenName: "Sara", familyName: "Ahmed"), b = Person(givenName: "Sara", familyName: "Ahmed")
+    try store.upsertPeople([a, b], channels: [])
+    try store.replaceProposedGroups([PersonGroup(id: "g1", memberIds: [a.id, b.id], joinedBy: .phone)])
+    try store.confirmGroup(id: "g1")
+
+    try store.replaceProposedGroups([PersonGroup(id: "g2", memberIds: [a.id, b.id], joinedBy: .email)])
+    #expect(try store.groups().count == 1)
+    #expect(try store.groups().first?.id == "g1")
+    #expect(try store.groups().first?.confirmed == true)
+    #expect(try store.groups().first?.joinedBy == .phone)
+}
+
+@Test func openReadOnlyRefusesAPathWithNoDatabase() throws {
+    #expect(throws: StoreError.missingFile) {
+        try Store.openReadOnly(at: tmp().appendingPathComponent("nothing-here.sqlite"))
+    }
+    // And it did not invent one on the way out.
+    let url = tmp().appendingPathComponent("nothing-here.sqlite")
+    _ = try? Store.openReadOnly(at: url)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+}
+
+// A reader cannot migrate, so a file written by an older build has to be refused rather than
+// queried through a schema that is half of what this build expects.
+@Test func openReadOnlyRefusesADatabaseBehindTheMigrations() throws {
+    let url = tmp().appendingPathComponent("ties.sqlite")
+    let writable = try Store.open(at: url)
+    try writable.writer.write { db in
+        try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = ?", arguments: ["v4"])
+    }
+    #expect(throws: StoreError.schemaBehind) { try Store.openReadOnly(at: url) }
+}

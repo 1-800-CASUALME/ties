@@ -13,12 +13,20 @@ extension Store {
     /// at the whole address book and proposes the whole set each pass, so there is no per-group
     /// update: the last proposal goes, this one lands. A confirmed group is the user's answer
     /// rather than a proposal, and is left exactly where it is.
+    ///
+    /// A proposal that names anyone already in a confirmed group is dropped rather than written.
+    /// The grouper regroups from nothing and will keep re-finding the evidence that led to the
+    /// confirmed join, so its proposal would otherwise overwrite those rows with `confirmed:
+    /// false` and quietly undo the user's answer on every pass.
     public func replaceProposedGroups(_ groups: [PersonGroup]) throws {
         try writer.write { db in
             _ = try PersonGroupRow.filter(Column("confirmed") == false).deleteAll(db)
-            for group in groups {
+            let spokenFor = Set(try PersonGroupRow.fetchAll(db).map(\.personId))
+            for group in groups where group.memberIds.allSatisfy({ !spokenFor.contains($0) }) {
+                // `insert`, not `save`: after the filter above nothing here can collide with an
+                // existing row, so a primary-key conflict is a bug worth hearing about.
                 for row in PersonGroupRow.rows(for: group) {
-                    try row.save(db)
+                    try row.insert(db)
                 }
             }
         }
@@ -52,7 +60,7 @@ extension Store {
     /// Accepts a proposed join, so the next proposal pass no longer owns it.
     public func confirmGroup(id: String) throws {
         try writer.write { db in
-            try PersonGroupRow
+            _ = try PersonGroupRow
                 .filter(Column("groupId") == id)
                 .updateAll(db, Column("confirmed").set(to: true))
         }
@@ -74,7 +82,19 @@ extension Store {
     /// channels come first, and a channel repeated across members — often the very thing that
     /// joined them — is kept once.
     public func researchChannels(personId: String) throws -> [Channel] {
-        let group = try groupsByPerson()[personId]
+        // Straight to this person's group rather than through `groupsByPerson()`: research runs
+        // person by person, and assembling every group in the database to answer for one of them
+        // is a whole-table read per person scanned.
+        let group = try writer.read { db -> PersonGroup? in
+            guard let membership = try PersonGroupRow.filter(Column("personId") == personId).fetchOne(db) else {
+                return nil
+            }
+            let rows = try PersonGroupRow
+                .filter(Column("groupId") == membership.groupId)
+                .order(Column("position"))
+                .fetchAll(db)
+            return Self.assemble(rows).first
+        }
         let memberIds = [personId] + (group?.memberIds.filter { $0 != personId } ?? [])
         let byPerson = try channelsByPerson(ids: memberIds)
 

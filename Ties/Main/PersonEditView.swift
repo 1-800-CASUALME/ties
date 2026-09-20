@@ -362,7 +362,8 @@ struct PersonEditView: View {
                 confidence: 1,
                 providerId: "manual",
                 model: existing?.model,
-                embedding: existing?.embedding
+                embedding: existing?.embedding,
+                embedderId: existing?.embedderId
             )
         )
         reembed(personId: personId, facts: facts)
@@ -374,7 +375,8 @@ struct PersonEditView: View {
     ///
     /// Because it lands later, it re-reads the profile before writing and gives up if the facts
     /// have moved on — another edit, or an extraction that finished in between. It only ever
-    /// changes `embedding`, so it can't undo whatever wrote the row it found.
+    /// changes `embedding` and the `embedderId` that names its space, so it can't undo whatever
+    /// wrote the row it found.
     private func reembed(personId: String, facts: ProfileFacts) {
         let embedder = model.embedder
         let store = model.store
@@ -382,6 +384,9 @@ struct PersonEditView: View {
             guard let vector = try? await embedder.embed(facts.searchableText) else { return }
             guard var latest = try? store.profile(personId: personId), latest.facts == facts else { return }
             latest.embedding = vector
+            // Without this the fresh vector keeps the old row's embedderId — nil on a profile the
+            // user typed — and `SearchService` skips it forever as a vector from another space.
+            latest.embedderId = embedder.id
             try? store.upsertProfile(latest)
         }
     }
