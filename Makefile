@@ -15,3 +15,21 @@ run: build
 	open build/DerivedData/Build/Products/Debug/Ties.app
 clean:
 	rm -rf build Ties.xcodeproj TiesCore/.build
+
+# The MCP server is a separate SwiftPM product, not part of the Xcode target, so it has to be
+# built and copied in by hand. `run` gains it as a prerequisite here rather than up at the `run`
+# rule itself: a target can collect prerequisites from more than one rule, and keeping the whole
+# addition in one place at the end of the file keeps it out of everyone else's way.
+.PHONY: mcp
+run: mcp
+DEBUG_APP := build/DerivedData/Build/Products/Debug/Ties.app
+mcp:
+	cd TiesCore && swift build -c release --product ties-mcp
+	@if [ -d "$(DEBUG_APP)" ]; then \
+	  cp TiesCore/.build/release/ties-mcp "$(DEBUG_APP)/Contents/MacOS/ties-mcp"; \
+	  echo "ties-mcp -> $(DEBUG_APP)/Contents/MacOS/ties-mcp"; \
+	else \
+	  mkdir -p "$$HOME/Library/Application Support/Ties/bin"; \
+	  cp TiesCore/.build/release/ties-mcp "$$HOME/Library/Application Support/Ties/bin/ties-mcp"; \
+	  echo "ties-mcp -> $$HOME/Library/Application Support/Ties/bin/ties-mcp"; \
+	fi

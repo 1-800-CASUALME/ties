@@ -16,8 +16,18 @@ Native macOS 15+, SwiftUI, one local SQLite file, MIT licensed.
 
 1. Download `Ties.dmg` from the [latest release](https://github.com/1-800-CASUALME/ties/releases/latest).
 2. Open the DMG and drag **Ties** to **Applications**.
-3. The build is unsigned, so the first launch needs **right-click → Open** (then *Open* in the
-   dialog). Alternatively, run `xattr -d com.apple.quarantine /Applications/Ties.app` once.
+3. Ties is not signed with a Developer ID yet, so macOS blocks the first launch. Which message you
+   get depends on the Mac:
+   - **"Ties" is damaged and can't be opened.** That is the quarantine flag macOS puts on a
+     download, not a broken file. Run `xattr -d com.apple.quarantine /Applications/Ties.app` once,
+     then open Ties the normal way.
+   - **"Ties" can't be opened because Apple cannot check it.** Open **System Settings → Privacy &
+     Security**, scroll down to the **"Ties" was blocked** row and click **Open Anyway**.
+
+   Right-click → Open no longer offers a way through on macOS 15, which is every Mac Ties runs on.
+
+Releases are signed and notarized, and open with a plain double-click, once a Developer ID is
+configured in the release workflow — [`docs/release.md`](docs/release.md) sets that up.
 
 Requires macOS 15 or later. Apple Intelligence as a provider needs macOS 26 on a supported Mac.
 
@@ -63,8 +73,8 @@ Contacts needs nothing extra. Messages, WhatsApp and Mail live behind Full Disk 
 
 If you build Ties yourself, expect to repeat this after a rebuild: an unsigned build gets a new
 identity every time it is compiled, and the old grant no longer matches. Signing the app with a
-certificate that stays the same, or downloading the released DMG and leaving that copy in place,
-avoids it.
+certificate that stays the same ([`docs/release.md`](docs/release.md)), or downloading the released
+DMG and leaving that copy in place, avoids it.
 
 Ties never opens the live chat or mail store. It copies the file to a temporary folder, opens the
 copy read-only, reads at most the last 500 messages a person and the 50 most recent mails an

@@ -7,13 +7,84 @@ permissions:
 jobs:
   release:
     runs-on: macos-26
+    # Secrets cannot be referenced from a step-level `if:`, so the ones that decide whether this
+    # release is signed and notarized are lifted into the job environment and the guards below
+    # test those instead. NOTARY_ISSUER_ID is here because build-dmg.sh reads it straight from the
+    # environment. See "Using secrets in GitHub Actions" in the Actions docs, under `if:`.
+    # https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions
+    env:
+      DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
     steps:
       - uses: actions/checkout@v4
       # Newest Xcode on the runner: the Apple on-device provider needs the macOS 26 SDK.
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)" && xcodebuild -version
       - run: brew install xcodegen
+
+      # No Developer ID configured means the next two steps are skipped, SIGNING_IDENTITY stays
+      # unset, and build-dmg.sh signs ad-hoc exactly as it did before. The DMG still ships; it
+      # just needs the first-launch step the README describes.
+      - name: Import Developer ID certificate
+        if: ${{ env.DEVELOPER_ID_P12 != '' }}
+        env:
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/ties-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          # Without this, codesign stops for a GUI password prompt that a runner cannot answer.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # Keep the login keychain in the search list; codesign only looks at keychains that are in it.
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" |
+            awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+          test -n "$IDENTITY" || { echo "no Developer ID Application identity in the imported .p12"; exit 1; }
+          echo "SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Write the notary API key
+        if: ${{ env.DEVELOPER_ID_P12 != '' && env.NOTARY_KEY_ID != '' }}
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          chmod 600 "$RUNNER_TEMP/notary.p8"
+          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+
       - run: scripts/build-dmg.sh
+
+      # The runner is thrown away, but a key on disk outliving the step it was written for is a
+      # habit worth not having.
+      - name: Remove the signing material
+        if: ${{ always() }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/ties-signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/ties-signing.keychain-db"
+
       - uses: softprops/action-gh-release@v2
         with:
           files: build/Ties.dmg
           generate_release_notes: true
+          append_body: true
+          body: |
+            ## First launch
+
+            Until a Developer ID is configured for this repository the download is not notarized,
+            and macOS blocks it. If macOS says **"Ties" is damaged and can't be opened**, that is
+            the quarantine flag on the download and not a broken file — run this once:
+
+            ```sh
+            xattr -d com.apple.quarantine /Applications/Ties.app
+            ```
+
+            If it says **"Ties" can't be opened because Apple cannot check it**, open **System
+            Settings → Privacy & Security**, scroll to the **"Ties" was blocked** row and click
+            **Open Anyway**. Right-click → Open stopped offering a way through in macOS 15.
