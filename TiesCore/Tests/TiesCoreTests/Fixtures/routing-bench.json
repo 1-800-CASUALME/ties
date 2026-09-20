@@ -1,0 +1,22 @@
+[
+  { "name": "Lina Farouk",   "expected": "easy", "candidates": [{ "score": 8.0, "status": "auto" }], "pages": [{ "chars": 2000 }], "conflict": false },
+  { "name": "Tariq Nasser",  "expected": "easy", "candidates": [{ "score": 6.5, "status": "auto" }, { "score": 2.0, "status": "pending" }], "pages": [{ "chars": 1500 }, { "chars": 900 }], "conflict": false },
+  { "name": "Elias Sarkis",  "expected": "easy", "candidates": [{ "score": 3.2, "status": "accepted" }, { "score": 3.0, "status": "rejected" }], "pages": [{ "chars": 1000 }], "conflict": false },
+  { "name": "Nour Abboud",   "expected": "easy", "candidates": [{ "score": 4.0, "status": "auto" }], "pages": [{ "chars": 300 }, { "chars": 400 }], "conflict": false },
+  { "name": "Dana Khoury",   "expected": "hard", "candidates": [{ "score": 3.5, "status": "pending" }, { "score": 3.0, "status": "pending" }], "pages": [{ "chars": 1000 }], "conflict": false },
+  { "name": "Rami Haddad",   "expected": "hard", "candidates": [{ "score": 5.0, "status": "auto" }, { "score": 4.4, "status": "pending" }], "pages": [{ "chars": 1200 }, { "chars": 800 }], "conflict": false },
+  { "name": "Yara Saleh",    "expected": "hard", "candidates": [{ "score": 2.0, "status": "pending" }], "pages": [{ "chars": 1000 }], "conflict": false },
+  { "name": "Karim Aziz",    "expected": "hard", "candidates": [{ "score": 2.9, "status": "pending" }], "pages": [{ "chars": 1500 }], "conflict": false },
+  { "name": "Nadia Rahal",   "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 1000 }], "conflict": true },
+  { "name": "Samir Bitar",   "expected": "hard", "candidates": [{ "score": 9.0, "status": "auto" }], "pages": [{ "chars": 2500 }, { "chars": 600 }], "conflict": true },
+  { "name": "Hala Mansour",  "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 100 }, { "chars": 100 }, { "chars": 100 }, { "chars": 100 }, { "chars": 100 }, { "chars": 100 }, { "chars": 100 }], "conflict": false },
+  { "name": "Fadi Sleiman",  "expected": "hard", "candidates": [{ "score": 8.0, "status": "auto" }], "pages": [{ "chars": 500 }, { "chars": 500 }, { "chars": 500 }, { "chars": 500 }, { "chars": 500 }, { "chars": 500 }, { "chars": 500 }, { "chars": 500 }], "conflict": false },
+  { "name": "Maya Chalhoub", "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 30000 }], "conflict": false },
+  { "name": "Ziad Kanaan",   "expected": "hard", "candidates": [{ "score": 8.0, "status": "auto" }], "pages": [{ "chars": 12000 }, { "chars": 9000 }], "conflict": false },
+  { "name": "Reem Awad",     "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 120 }], "conflict": false },
+  { "name": "Jad Nassar",    "expected": "hard", "candidates": [{ "score": 6.0, "status": "auto" }], "pages": [{ "chars": 250 }], "conflict": false },
+  { "name": "John Smith",    "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 1000 }], "conflict": false },
+  { "name": "Mohammed Ali",  "expected": "hard", "candidates": [{ "score": 8.0, "status": "auto" }], "pages": [{ "chars": 1500 }], "conflict": false },
+  { "name": "محمد أحمد",     "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 1000 }], "conflict": false },
+  { "name": "李 伟",          "expected": "hard", "candidates": [{ "score": 7.0, "status": "auto" }], "pages": [{ "chars": 1000 }], "conflict": false }
+]

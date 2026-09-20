@@ -24,6 +24,10 @@ final class ScriptedProvider: AIProvider, @unchecked Sendable {
     }
 
     let spec: ProviderSpec
+    /// What this provider claims to run. Two scripted providers with the same `spec` and
+    /// `model` are one model to the `Extractor`'s escalation rule, so a test that wants a
+    /// distinct deep provider gives it its own name.
+    let model: String?
     /// How long each call takes to answer. Set it longer than a caller's timeout to make the
     /// caller give up on this provider.
     let latency: Duration?
@@ -34,16 +38,19 @@ final class ScriptedProvider: AIProvider, @unchecked Sendable {
 
     init(
         spec: ProviderSpec = .scriptedCloud,
+        model: String = "scripted",
         replies: [String] = [],
         latency: Duration? = nil
     ) {
         self.spec = spec
+        self.model = model
         self.replies = replies.map { .json($0) }
         self.latency = latency
     }
 
-    init(spec: ProviderSpec = .scriptedCloud, failure: any Error) {
+    init(spec: ProviderSpec = .scriptedCloud, model: String = "scripted", failure: any Error) {
         self.spec = spec
+        self.model = model
         self.replies = [.failure(failure)]
         self.latency = nil
     }
