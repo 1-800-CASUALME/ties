@@ -29,7 +29,9 @@ private struct BenchCase: Decodable {
         let candidates = entry.candidates.map { shape in
             Candidate(personId: person.id, score: shape.score, status: Candidate.Status(rawValue: shape.status) ?? .pending, primaryURL: "https://x/\(shape.score)")
         }
-        let best = candidates.max { $0.score < $1.score }
+        // The router's own idea of "best", not a second one: the conflict evidence has to hang
+        // on the candidate `Difficulty` actually reads, or the bench proves nothing.
+        let best = Difficulty.bestCandidate(in: candidates)
         let pages = entry.pages.map { shape in
             SourcePage(candidateId: best?.id ?? "", url: "https://p", bodyText: String(repeating: "a", count: shape.chars), kind: .page)
         }

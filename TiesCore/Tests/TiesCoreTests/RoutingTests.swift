@@ -14,6 +14,25 @@ import Foundation
     #expect(ProviderFactory.model(for: .deep, spec: spec, config: routed) == "gpt-4.1")
 }
 
+/// `model(for:)` picking the right string is only half of it — `make` has to hand that string
+/// to the provider it builds, in every branch that takes one.
+@Test func makeBuildsEachRoleOnItsOwnModel() throws {
+    let http = FakeHTTP()
+    let cli = ProviderCatalog.spec("claude-cli")!
+    let fastCLI = try ProviderFactory.make(spec: cli, config: nil, apiKey: nil, detected: .available("/usr/local/bin/claude"), client: http, role: .fast)
+    let deepCLI = try ProviderFactory.make(spec: cli, config: nil, apiKey: nil, detected: .available("/usr/local/bin/claude"), client: http, role: .deep)
+    #expect(fastCLI is ClaudeCLIProvider); #expect(fastCLI.model == "haiku")
+    #expect(deepCLI.model == "sonnet")
+
+    // DeepSeek names no fast model, so `.fast` falls back to the one model it has rather than
+    // to nothing: a provider left out of the catalogue's fast column still routes, it just
+    // routes to the same place twice.
+    let deepseek = ProviderCatalog.spec("deepseek")!
+    #expect(deepseek.defaultFastModel == nil)
+    let fastDeepSeek = try ProviderFactory.make(spec: deepseek, config: nil, apiKey: "k", detected: .unavailable, client: http, role: .fast)
+    #expect(fastDeepSeek.model == deepseek.defaultModel)
+}
+
 @Test func oldProviderConfigJSONStillDecodes() throws {
     let data = Data(#"{"id":"openai","model":"gpt-4o","extraHeaders":{}}"#.utf8)
     let config = try JSONDecoder().decode(ProviderConfig.self, from: data)

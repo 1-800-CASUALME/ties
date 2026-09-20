@@ -55,6 +55,14 @@ public struct ProfileFacts: Codable, Hashable, Sendable {
 
     public static let empty = ProfileFacts()
 
+    /// The facts that cite sources, flattened in the order the fact check numbers them:
+    /// companies, achievements, certificates, experience. `FactChecker` asks the model one
+    /// boolean per entry and `Extractor` counts the answers back — over this one property, so
+    /// that a fifth sourced list can never leave the escalation rule judging a different
+    /// population than the check filled in. `occupation`, `summary` and `canHelpWith` stay
+    /// out: they are the model's own summarising, not claims with sources behind them.
+    public var sourcedFacts: [Fact] { companies + achievements + certificates + experience }
+
     public var isEmpty: Bool {
         let occupationIsBlank = (occupation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let summaryIsBlank = (summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -71,7 +79,7 @@ public struct ProfileFacts: Codable, Hashable, Sendable {
         var parts: [String] = []
         if let occupation { parts.append(occupation) }
         if let summary { parts.append(summary) }
-        parts += (companies + achievements + certificates + experience).map(\.text)
+        parts += sourcedFacts.map(\.text)
         parts += canHelpWith
         return parts.joined(separator: "\n")
     }

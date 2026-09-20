@@ -32,10 +32,11 @@ extension Difficulty {
     public static let closeMargin = 1.0
     /// More pages than this is a long prompt with more to get wrong.
     public static let manyPages = 6
-    /// More page text than this, likewise.
+    /// More prompt text than this, likewise. Measured over everything a page contributes to
+    /// the prompt, not just its body — see `characters(in:)`.
     public static let manyCharacters = 20_000
-    /// A single page shorter than this is too little to reason over and easy to hallucinate
-    /// past.
+    /// A single page contributing less prompt text than this is too little to reason over and
+    /// easy to hallucinate past.
     public static let thinCharacters = 300
 
     /// Names so frequent that a web search for them is a namesake problem no scorer settles.
@@ -77,7 +78,7 @@ extension Difficulty {
             reasons.append("conflicting evidence")
         }
 
-        let characters = pages.reduce(0) { $0 + ($1.bodyText?.count ?? 0) }
+        let characters = characters(in: pages)
         if pages.count > manyPages || characters > manyCharacters {
             let count = pages.count == 1 ? "one page" : "\(pages.count) pages"
             reasons.append("\(count), \(grouped(characters)) characters")
@@ -93,6 +94,18 @@ extension Difficulty {
         }
 
         return DifficultyReport(difficulty: reasons.isEmpty ? .easy : .hard, reasons: reasons)
+    }
+
+    /// How much prompt text these pages come to — title, snippet and body, because
+    /// `ExtractionPrompt.markedLines` sends all three: every page is headed with its
+    /// "title — snippet" line before its body. Counting `bodyText` alone made a `.serp` page
+    /// with a snippet and no body measure zero characters, so it tripped the thin rule and a
+    /// handful of them tripped the page-count rule on a prompt of a few hundred characters —
+    /// both erring towards the deep model, which is the spend this decision exists to cut.
+    static func characters(in pages: [SourcePage]) -> Int {
+        pages.reduce(0) { total, page in
+            total + (page.title?.count ?? 0) + (page.snippet?.count ?? 0) + (page.bodyText?.count ?? 0)
+        }
     }
 
     /// The candidate whose evidence the conflict rule reads: the accepted one, else the

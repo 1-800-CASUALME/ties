@@ -16,4 +16,4 @@ run: build
 clean:
 	rm -rf build Ties.xcodeproj TiesCore/.build
 bench-routing:
-	cd TiesCore && swift test --filter RoutingBench 2>&1 | grep -E "bench:|passed|failed"
+	set -o pipefail; cd TiesCore && swift test --filter RoutingBench 2>&1 | grep -E "bench:|passed|failed"

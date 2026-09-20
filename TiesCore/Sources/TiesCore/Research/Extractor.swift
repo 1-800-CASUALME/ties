@@ -297,8 +297,18 @@ public actor Extractor {
         deep.spec.id != fast.spec.id || deep.model != fast.model
     }
 
-    /// The failures a bigger model can fix: an answer that wasn't the schema, or a prompt that
-    /// didn't fit the window. A missing key or a dead server is neither.
+    /// The failures a bigger model might fix: a prompt that didn't fit the window, an answer
+    /// that wasn't the schema — and, deliberately, *any* `badResponse`, not just the ones that
+    /// read like a model getting it wrong.
+    ///
+    /// `ProviderError` does not separate "the model answered badly" from "the call didn't
+    /// work": a refusal, an empty completion, an HTTP 500 and a request that timed out all
+    /// arrive as `.badResponse(String)`, and the only way to tell them apart here would be to
+    /// match on the message text, which goes quietly stale the first time someone rewords one.
+    /// So the rule errs towards retrying. Being wrong costs one extra call on a person whose
+    /// run was already failing; narrowing it wrongly costs a profile the user never gets and
+    /// never learns was possible. `.unauthorized`, `.notInstalled` and `.unavailable` are
+    /// still out — those are the same answer from any model.
     private static func isWorthRetryingDeep(_ error: any Error) -> Bool {
         switch error {
         case ProviderError.badResponse, ProviderError.contextTooLarge: return true
@@ -319,8 +329,9 @@ public actor Extractor {
         checkedFlags(facts).filter { $0 }.count
     }
 
-    /// Every `supported` verdict over the four sourced fact lists, unchecked facts left out.
+    /// Every `supported` verdict over the sourced fact lists, unchecked facts left out. The
+    /// same flatten `FactChecker` fills in, so the two always count the same facts.
     private static func checkedFlags(_ facts: ProfileFacts) -> [Bool] {
-        (facts.companies + facts.achievements + facts.certificates + facts.experience).compactMap(\.supported)
+        facts.sourcedFacts.compactMap(\.supported)
     }
 }
