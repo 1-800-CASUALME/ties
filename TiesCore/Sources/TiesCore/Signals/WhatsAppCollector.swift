@@ -394,3 +394,74 @@ public struct WhatsAppCollector: SourceCollector {
         return result
     }
 }
+
+// MARK: - Triage
+
+extension WhatsAppCollector: TriageSource {
+    /// Every JID's last message and last-year count in one sweep of `ChatStorage.sqlite`
+    /// (triage design §3), for the pass that runs in front of Select.
+    ///
+    /// No `ZTEXT` is read — only `ZMESSAGEDATE`, counted in SQL — so the sweep costs the same
+    /// for the whole address book as `collect` costs for one person.
+    ///
+    /// The same rule `tally` applies, widened to everybody at once: a message counts for whoever
+    /// wrote it (`ZFROMJID`), and every message of a one-to-one session counts for the person on
+    /// the other end, whichever direction it went. A group session's messages count only for
+    /// their authors, so the user's own line to the room belongs to nobody.
+    public func triage() async throws -> [String: Recency] {
+        // Ask first: without Full Disk Access the store's own existence is hidden, so opening it
+        // first would report a missing store where access is what is missing.
+        try check(status())
+
+        if let snapshot = session.current {
+            return try await readSweep(from: snapshot)
+        }
+        let snapshot = try session.single(chatStorage)
+        defer { snapshot.close() }
+        return try await readSweep(from: snapshot)
+    }
+
+    /// The addresses WhatsApp would know this person by: their phone numbers as JIDs. An email
+    /// address is not a WhatsApp address, so it is not one of them.
+    public func handles(for channels: [Channel]) -> [String] {
+        channels.filter { $0.kind == .phone }.compactMap { Self.jid(forPhone: $0.normalized) }
+    }
+
+    private func readSweep(from snapshot: SourceSnapshot) async throws -> [String: Recency] {
+        do {
+            return try await snapshot.reader.read { db in try sweep(db) }
+        } catch let error as DatabaseError {
+            // A store whose Core Data shape has moved on is not an access problem.
+            throw SourceError.malformed(error.message ?? "unreadable ChatStorage.sqlite")
+        }
+    }
+
+    private func sweep(_ db: Database) throws -> [String: Recency] {
+        let window = Date.now.addingTimeInterval(-Self.interactionWindow)
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT COALESCE(m.ZFROMJID, s.ZCONTACTJID) AS jid, MAX(m.ZMESSAGEDATE) AS last,
+                       SUM(CASE WHEN m.ZMESSAGEDATE >= ? THEN 1 ELSE 0 END) AS recent
+                FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
+                WHERE m.ZFROMJID IS NOT NULL OR s.ZSESSIONTYPE = 0
+                GROUP BY jid
+                """,
+            arguments: [window.timeIntervalSinceReferenceDate]
+        )
+
+        var result: [String: Recency] = [:]
+        for row in rows {
+            guard let jid: String = row["jid"] else { continue }
+            let handle = jid.lowercased()
+            guard !handle.isEmpty else { continue }
+            // Core Data keeps its dates as seconds since 2001-01-01 — Foundation's reference date.
+            let last: Double? = row["last"]
+            result[handle] = Recency(
+                lastContact: last.map(Date.init(timeIntervalSinceReferenceDate:)),
+                interactions: row["recent"] ?? 0
+            )
+        }
+        return result
+    }
+}
