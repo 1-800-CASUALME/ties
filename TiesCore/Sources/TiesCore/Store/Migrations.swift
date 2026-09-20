@@ -159,6 +159,19 @@ enum Migrations {
             try db.create(index: "personGroup_person", on: "personGroup", columns: ["personId"])
         }
 
+        // Splitting a group deleted its rows and recorded nothing, so the grouper — which
+        // regroups from nothing every pass and keeps re-finding the number the two cards share —
+        // proposed the join again on the very next pass. `personGroupSplit` is the user's "no",
+        // kept per pair so pulling one card out of a group of three leaves the other two joined.
+        // The pair is stored sorted, which is what makes the primary key the pair itself.
+        migrator.registerMigration("v5") { db in
+            try db.create(table: "personGroupSplit") { t in
+                t.column("personA", .text).notNull().references("person", onDelete: .cascade)
+                t.column("personB", .text).notNull().references("person", onDelete: .cascade)
+                t.primaryKey(["personA", "personB"])
+            }
+        }
+
         return migrator
     }
 }
