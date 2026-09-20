@@ -412,3 +412,93 @@ public struct MessagesCollector: SourceCollector {
         count == 0 ? "NULL" : Array(repeating: "?", count: count).joined(separator: ", ")
     }
 }
+
+// MARK: - Triage
+
+extension MessagesCollector: TriageSource {
+    /// Every handle's last message and last-year count in one indexed sweep of `chat.db`
+    /// (triage design §3), for the pass that runs in front of Select.
+    ///
+    /// No text is read — only dates, counted in SQL — so this is strictly cheaper than
+    /// `collect`, and it costs the same whether it is answering for one person or two thousand.
+    ///
+    /// What counts as contact is the rule `tally` already applies, moved from one person's
+    /// handles to all of them at once: everything the handle's owner wrote, plus both directions
+    /// of the one-to-one chats that are theirs alone. The other members of a group talking among
+    /// themselves is not contact with them, and neither is the user's own message to the room.
+    public func triage() async throws -> [String: Recency] {
+        // Ask first, so a store that is only hidden by a missing Full Disk Access grant is
+        // reported as needing access rather than as missing.
+        try check(status())
+
+        // Inside a run the snapshot the session opened is reused; on its own, the sweep copies
+        // the store for this one call and closes the copy again.
+        if let snapshot = session.current {
+            return try await readSweep(from: snapshot)
+        }
+        let snapshot = try session.single(chatDB)
+        defer { snapshot.close() }
+        return try await readSweep(from: snapshot)
+    }
+
+    /// The handles Messages would know this person by: their phone numbers in the E.164 form
+    /// `Channel.normalized` carries, and their email addresses, lowercased the way the sweep
+    /// keys them.
+    public func handles(for channels: [Channel]) -> [String] {
+        channels.compactMap { channel in
+            guard channel.kind == .phone || channel.kind == .email else { return nil }
+            let handle = channel.normalized.lowercased()
+            return handle.isEmpty ? nil : handle
+        }
+    }
+
+    private func readSweep(from snapshot: SourceSnapshot) async throws -> [String: Recency] {
+        do {
+            return try await snapshot.reader.read { db in try sweep(in: db) }
+        } catch let error as SourceError {
+            throw error
+        } catch {
+            // A chat.db we can't read the way we expect is malformed, not a crash.
+            throw SourceError.malformed(error.localizedDescription)
+        }
+    }
+
+    private func sweep(in db: Database) throws -> [String: Recency] {
+        let window = Date.now.addingTimeInterval(-Self.interactionWindow)
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                WITH direct(chat_id, handle_id) AS (
+                    SELECT chat_id, MIN(handle_id) FROM chat_handle_join
+                    GROUP BY chat_id HAVING COUNT(DISTINCT handle_id) = 1
+                ),
+                involved(message_id, handle_id, at) AS (
+                    SELECT m.ROWID, m.handle_id, \(Self.secondsSince2001)
+                    FROM message m
+                    WHERE m.is_from_me = 0
+                    UNION
+                    SELECT m.ROWID, direct.handle_id, \(Self.secondsSince2001)
+                    FROM message m
+                    JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+                    JOIN direct ON direct.chat_id = cmj.chat_id
+                )
+                SELECT LOWER(h.id) AS handle, MAX(i.at) AS last,
+                       SUM(CASE WHEN i.at >= ? THEN 1 ELSE 0 END) AS recent
+                FROM involved i JOIN handle h ON h.ROWID = i.handle_id
+                GROUP BY LOWER(h.id)
+                """,
+            arguments: [window.timeIntervalSinceReferenceDate]
+        )
+
+        var result: [String: Recency] = [:]
+        for row in rows {
+            guard let handle: String = row["handle"], !handle.isEmpty else { continue }
+            let last: Double? = row["last"]
+            result[handle] = Recency(
+                lastContact: last.map(Date.init(timeIntervalSinceReferenceDate:)),
+                interactions: row["recent"] ?? 0
+            )
+        }
+        return result
+    }
+}
