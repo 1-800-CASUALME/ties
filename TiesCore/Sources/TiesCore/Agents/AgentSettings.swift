@@ -81,18 +81,35 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     /// Writes the settings at `url` with mode 0600, creating the directory if needed. The file is
     /// created with the permissions rather than chmod'd afterwards, so there is no moment when a
     /// fresh file with the token in it is readable by anyone else.
+    ///
+    /// Written beside the destination and renamed over it, because the reader is another
+    /// process and it reads on every tool call: truncating this file in place would give a
+    /// server that happened to read mid-write half a settings file, which it would rightly
+    /// refuse — and the user, who was only changing the scope, a refusal they never asked for.
+    /// `rename(2)` is atomic within a filesystem, so a reader sees all of the old settings or
+    /// all of the new ones.
     public func save(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(self)
         let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        let directory = url.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // In the same directory, so the rename cannot cross a filesystem; dot-prefixed and
+        // unique, so two saves racing each other do not write the same temporary file.
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        guard fm.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
         }
-        // `createFile` applies the attributes on creation; a file that already existed keeps
-        // its old mode, so set it again for the case where an earlier version wrote it looser.
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        guard rename(temporary.path, url.path) == 0 else {
+            let failure = errno
+            try? fm.removeItem(at: temporary)
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSFilePathErrorKey: url.path,
+                NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(failure)),
+            ])
+        }
     }
 
     /// 32 random bytes from the system's CSPRNG, base64url without padding: 43 characters that

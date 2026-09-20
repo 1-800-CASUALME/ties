@@ -298,7 +298,7 @@ public struct AgentService: Sendable {
 
     private func search(_ query: String, limit: Int) async throws -> [[String: Any]] {
         let found = try await SearchService(store: store, embedder: embedder).ask(query, limit: limit)
-        let hits = try await visibleHits(found, query: query)
+        let hits = try await visibleHits(found, query: query, limit: limit)
         return try payloads(ids: hits.map(\.personId), why: Dictionary(hits.map { ($0.personId, $0.why) }, uniquingKeysWith: { first, _ in first }), detail: .list)
     }
 
@@ -312,49 +312,99 @@ public struct AgentService: Sendable {
     /// be justified by something the scope can see, and there are exactly two such
     /// justifications:
     ///
-    /// - every word of the query appears in the text this scope can see — the profile facts and
-    ///   what the address book already knows. Every word, not any: the keyword index ANDs the
-    ///   query, so a hit whose words are only half visible is one whose other half was found in
-    ///   the hidden text.
-    /// - or the person's own profile vector answers the query. That vector is built from their
-    ///   display name and profile facts and nothing else (`Extractor`), so a semantic match
-    ///   cannot confirm a word that is not already in the answer — and dropping those would
-    ///   leave the default scope with keyword search only, which is not what the switch says.
+    /// - every word of the query prefix-matches a word of the text this scope can see — the
+    ///   profile facts and what the address book already knows. Every word, not any: the keyword
+    ///   index ANDs the query, so a hit whose words are only half visible is one whose other
+    ///   half was found in the hidden text. By prefix and on word boundaries, because that is
+    ///   what `FTS5Pattern(matchingAllPrefixesIn:)` does — a substring test would let "Rome"
+    ///   justify itself against a profile that says "Jerome".
+    /// - or a search of profile vectors *alone*, at the size this call asked for, would have
+    ///   returned them anyway — `vectorRanking` below, which is `SearchService`'s own semantic
+    ///   half run over nothing else. Being in its answer is a fact about the person's profile
+    ///   and the query and about nothing else: those vectors are built from display name and
+    ///   profile facts (`Extractor`) and hold no word of a note or an alias.
+    ///
+    /// Dropping the semantic half instead was the other way out, and the wrong one: "who do I
+    /// know who can help with X" is a semantic question, and the default scope answering it by
+    /// keyword only is not what the switch says.
     ///
     /// At `.everything` the note is visible, so there is nothing left for a search to confirm
     /// that the answer would not already carry, and the hits stand as the app's own search
     /// ranked them. A chat alias can still *match* there; it still cannot be returned.
-    private func visibleHits(_ hits: [SearchResult], query: String) async throws -> [SearchResult] {
+    ///
+    /// What this does not close: *who* comes back is now a fact about the query and the
+    /// profiles, but the *order* is still the app's fused ranking, and that ranking has read the
+    /// keyword half — so a person kept on a visible word can be first because their note matched
+    /// as well. A network smaller than `limit` is the same residue seen from the other side:
+    /// every profile is then in a vector-only answer of that size, so everybody a search finds
+    /// is kept, and the same names come back for every query with only their order moving.
+    /// Closing that would mean ranking differently from the search the app itself runs, which is
+    /// the one thing this server is built not to do; it is written down here instead.
+    private func visibleHits(_ hits: [SearchResult], query: String, limit: Int) async throws -> [SearchResult] {
         guard !settings.scope.covers(.everything), !hits.isEmpty else { return hits }
         let words = Self.words(query)
         let profiles = try store.profilesByPerson()
-        // Embedded at most once, and only if some hit needs the second justification.
-        var queryVector: [Float]?
-        var embedded = false
+        // Ranked at most once, and only if some hit needs the second justification.
+        var vectorOnly: Set<String>?
 
         var kept: [SearchResult] = []
         for hit in hits {
             guard let person = try store.person(id: hit.personId) else { continue }
-            let profile = profiles[hit.personId]
-            if Self.mentions(words, in: Self.visibleText(person, profile)) {
+            if Self.mentions(words, in: Self.visibleText(person, profiles[hit.personId])) {
                 kept.append(hit)
                 continue
             }
-            if !embedded {
-                queryVector = try? await embedder.embed(query)
-                embedded = true
+            if vectorOnly == nil {
+                vectorOnly = try await vectorRanking(query, limit: limit)
             }
-            if let asked = queryVector, profile?.embedderId == embedder.id, let vector = profile?.embedding,
-               Vector.cosine(asked, vector) > Self.semanticFloor {
+            if vectorOnly?.contains(hit.personId) == true {
                 kept.append(hit)
             }
         }
         return kept
     }
 
-    /// The cosine below which `SearchService` does not call a vector a hit either. Mirrored
-    /// rather than shared because it is private there, and a filter that disagreed with the
-    /// search it filters would drop the search's own weakest hits and keep nothing else.
+    /// Who a search of this embedder's vectors alone would have answered `query` with, at the
+    /// size this call asked for: `SearchService`'s semantic half — the same cosine over the same
+    /// `allEmbeddings(embedderId:)`, the same floor, the same ordering — cut to `limit` instead
+    /// of being fused with a keyword list built out of notes and aliases.
+    ///
+    /// Both the floor and the cut are necessary, and neither is sufficient:
+    ///
+    /// - The **floor alone** admits everything. Mean-pooled contextual embeddings sit in a narrow
+    ///   cone where every text cosines high against every other — `NLContextualEmbedder` puts
+    ///   "quantum chromodynamics" at ~0.82 against a growth lead's profile, four times the
+    ///   floor — so on the embedder this server actually runs, a threshold test passes every hit
+    ///   whatever the query was.
+    /// - The **cut alone** admits everything too, whenever the network is smaller than the cut:
+    ///   the top five of four people is four people, at any cosine at all, including none.
+    ///
+    /// Together they are exactly the question "would a vector-only search have shown this
+    /// person", which is the one that can be answered without reading a note.
+    ///
+    /// Asking for this embedder's vectors is also what excludes every profile written by
+    /// another one: a cosine across two spaces is a number without a meaning, and a high one is
+    /// worse than a low one.
+    private func vectorRanking(_ query: String, limit: Int) async throws -> Set<String> {
+        guard let asked = try? await embedder.embed(query) else { return [] }
+        var scored: [(personId: String, cosine: Float)] = []
+        for stored in try store.allEmbeddings(embedderId: embedder.id) {
+            let cosine = Vector.cosine(asked, stored.vector)
+            if cosine > Self.semanticFloor {
+                scored.append((personId: stored.personId, cosine: cosine))
+            }
+        }
+        scored.sort { lhs, rhs in
+            // Ties broken by id, so two identical calls never disagree about who was last in.
+            lhs.cosine != rhs.cosine ? lhs.cosine > rhs.cosine : lhs.personId < rhs.personId
+        }
+        return Set(scored.prefix(limit).map { $0.personId })
+    }
+
+    /// The cosine below which `SearchService` does not call a vector a semantic hit at all.
+    /// Mirrored rather than shared because it is private there; on its own it decides almost
+    /// nothing (see `vectorRanking`), and it is here to be the same bar the search uses rather
+    /// than a second opinion about what "close" means.
     private static let semanticFloor: Float = 0.2
 
     /// Words in a query worth matching on: normalized the way the index normalizes, at least
@@ -373,12 +423,12 @@ public struct AgentService: Sendable {
             .filter { $0.count >= 3 && !commonWords.contains($0) }
     }
 
-    /// Whether every one of `words` is in `text`. A query of nothing but common words justifies
-    /// nothing: it matched on something, and this cannot say it was something visible.
+    /// Whether every one of `words` begins a word of `text`. A query of nothing but common words
+    /// justifies nothing: it matched on something, and this cannot say it was something visible.
     private static func mentions(_ words: [String], in text: String) -> Bool {
         guard !words.isEmpty else { return false }
-        let haystack = NameMatcher.normalize(text)
-        return words.allSatisfy { haystack.contains($0) }
+        let visible = NameMatcher.normalize(text).split(separator: " ")
+        return words.allSatisfy { word in visible.contains { $0.hasPrefix(word) } }
     }
 
     /// The text a person can be found by below `.everything`: their profile, and what the

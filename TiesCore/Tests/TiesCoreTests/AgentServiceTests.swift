@@ -358,3 +358,70 @@ private func people(_ result: [String: Any]) -> [[String: Any]] {
     _ = try await service(store, audit: audit, client: "   ").call("list_groups", arguments: [:])
     #expect(try audit.recent().first?.client == "agent")
 }
+
+/// Stands in for `NLContextualEmbedder`, whose mean-pooled vectors sit in a narrow cone: every
+/// text cosines far above any sane floor against every other, so a threshold decides nothing and
+/// the ranking is the only signal there is. The vectors are handed over rather than derived from
+/// text — what is under test is what the filter does with a ranking, not any real embedder.
+private struct ConeEmbedder: Embedder {
+    let id = "cone-test-v1"
+    /// Every query points the same way. How close a profile is to it is that profile's tilt.
+    func embed(_ text: String) async throws -> [Float] { [1, 0.5] }
+    static func profile(tilt: Float) -> [Float] { [1, tilt] }
+}
+
+@Test func aNarrowConeOfVectorsCannotJustifyANoteHit() async throws {
+    let store = try Store.inMemory()
+    let e = ConeEmbedder()
+    // Four people whose profiles point almost exactly at any query — as mean-pooled contextual
+    // vectors do — and Sara, whose profile points furthest from it while still cosining 0.89.
+    for (index, tilt) in [Float(0.5), 0.46, 0.42, 0.38].enumerated() {
+        let decoy = Person(givenName: "Decoy\(index)", familyName: "Person")
+        try store.upsertPeople([decoy], channels: [])
+        try store.upsertProfile(Profile(personId: decoy.id, facts: ProfileFacts(occupation: "Consultant \(index)"),
+                                        confidence: 1, providerId: "x", embedding: ConeEmbedder.profile(tilt: tilt), embedderId: e.id))
+    }
+    let sara = Person(givenName: "Sara", familyName: "Ahmed")
+    try store.upsertPeople([sara], channels: [])
+    try store.upsertProfile(Profile(personId: sara.id, facts: ProfileFacts(occupation: "Growth lead"),
+                                    confidence: 1, providerId: "x", embedding: ConeEmbedder.profile(tilt: 0), embedderId: e.id))
+    try store.upsertNote(Note(personId: sara.id, body: "Her brother keeps falcons near Tabuk."))
+
+    // A threshold test would have passed her four times over: in this space nothing is far from
+    // anything, which is why the first fix's floor admitted every hit on the real embedder.
+    let asked = try await e.embed("falcons Tabuk")
+    #expect(Vector.cosine(asked, ConeEmbedder.profile(tilt: 0)) > 0.8)
+
+    func service(_ scope: AgentScope) -> AgentService {
+        AgentService(store: store, embedder: e, settings: AgentSettings(enabled: true, scope: scope, token: "t"),
+                     audit: nil, client: "test")
+    }
+    // She is a hit, because the phrase is in her note, and the scope that may show a note says so.
+    let shown = people(try await service(.everything).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
+    #expect(shown.contains { $0["id"] as? String == sara.id })
+    // Below it she is outside what a vector-only search of this size would have answered with,
+    // and the profiles that rank above her are still there.
+    let narrowed = people(try await service(.profiles).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
+    #expect(!narrowed.contains { $0["id"] as? String == sara.id })
+    #expect(!narrowed.isEmpty)
+}
+
+@Test func aGuessedWordCannotHideInsideAVisibleOne() async throws {
+    let (store, sara, _) = try await seed()
+    let e = HashEmbedder()
+    // "Rome" is in the note and nowhere the scope can see. "Jerome" is in the profile, and the
+    // keyword index matches token prefixes — so `rome*` does not match `jerome`, and a filter
+    // testing for a substring rather than a prefix would let the note's word justify itself.
+    let facts = ProfileFacts(occupation: "Growth lead", summary: "Reports to Jerome.", canHelpWith: ["growth"])
+    try store.upsertProfile(Profile(personId: sara.id, facts: facts, confidence: 1, providerId: "x",
+                                    embedding: try await e.embed(facts.searchableText), embedderId: e.id))
+    try store.upsertNote(Note(personId: sara.id, body: "Met in Rome."))
+
+    #expect(people(try await service(store, scope: .profiles).call("find_people", arguments: ["query": "Rome"])).isEmpty)
+    #expect(people(try await service(store, scope: .everything).call("find_people", arguments: ["query": "Rome"])).first?["id"] as? String == sara.id)
+    // The visible word still finds her at every scope.
+    #expect(people(try await service(store, scope: .profiles).call("find_people", arguments: ["query": "Jerome"])).first?["id"] as? String == sara.id)
+}
+
+
+
