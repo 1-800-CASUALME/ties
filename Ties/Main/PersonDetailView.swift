@@ -32,6 +32,9 @@ struct PersonDetailView: View {
     @State private var picking: Person?
 
     @State private var refreshing = false
+    /// Whether the run in flight is a redo on the smart model rather than a whole refresh, so
+    /// the caption says which of the two the user is watching.
+    @State private var rewriting = false
     @State private var progress: ScanProgress?
     @State private var refreshTask: Task<Void, Never>?
     @State private var errorMessage: String?
@@ -286,7 +289,7 @@ struct PersonDetailView: View {
     @ViewBuilder
     private var researchedSection: some View {
         if let facts = profile?.facts, !facts.isEmpty {
-            GroupBox("Researched") {
+            GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     if !facts.canHelpWith.isEmpty {
                         FlowLayout(spacing: 6) {
@@ -314,8 +317,58 @@ struct PersonDetailView: View {
                 }
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                researchedHeader
             }
         }
+    }
+
+    /// "Researched", and beside it the truth about where this came from: which model wrote the
+    /// profile, and — if it was the smaller one — the offer to have the better one write it
+    /// again. That offer is the honest answer to "why is this one thin".
+    private var researchedHeader: some View {
+        HStack(spacing: 8) {
+            Text("Researched")
+
+            if let wroteThis {
+                Text(wroteThis)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("The model that wrote this profile")
+            }
+
+            Spacer(minLength: 0)
+
+            if canRedoWithSmartModel {
+                Button("Redo with the smart model", action: redo)
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(refreshing)
+                    .help("Write this profile again with the bigger model, from the pages already collected")
+            }
+        }
+    }
+
+    /// The model named on the profile, falling back to the provider for one written before the
+    /// model was recorded, or by a provider that has no model to name.
+    private var wroteThis: String? {
+        guard let profile else { return nil }
+        return profile.model ?? profile.providerId
+    }
+
+    /// The model a redo would run on, as the settings stand right now.
+    private var smartModel: String? {
+        guard let spec = model.selectedProviderId.flatMap(ProviderCatalog.spec) else { return nil }
+        return ProviderFactory.model(for: .deep, spec: spec, config: model.providerConfig(for: spec.id))
+    }
+
+    /// Offered only where it would change something: a profile the smart model already wrote
+    /// has nothing to gain from writing it again, and a provider with one model — Apple
+    /// Intelligence, most local servers — has nothing bigger to offer.
+    private var canRedoWithSmartModel: Bool {
+        guard let written = profile?.model, let smartModel else { return false }
+        return written != smartModel
     }
 
     @ViewBuilder
@@ -457,6 +510,7 @@ struct PersonDetailView: View {
 
     private var progressCaption: String {
         if let waitingFor = progress?.waitingFor { return "Waiting for \(waitingFor)…" }
+        if rewriting { return "Writing \(person.displayName) up again…" }
         return "Researching \(person.displayName)…"
     }
 
@@ -494,6 +548,7 @@ struct PersonDetailView: View {
     private func refresh() {
         guard !refreshing else { return }
         refreshing = true
+        rewriting = false
         errorMessage = nil
         progress = nil
 
@@ -535,12 +590,50 @@ struct PersonDetailView: View {
         }
     }
 
+    /// Writes this person up again on the smart model, from the pages that are already there.
+    ///
+    /// Deliberately not a refresh: nothing about the research was wrong, the model that read it
+    /// was simply the small one, and re-scanning would spend a minute of searching to arrive at
+    /// the same pages. Follows the second half of `refresh()` exactly, and shares its state, so
+    /// the two can never run over each other.
+    private func redo() {
+        guard !refreshing else { return }
+        refreshing = true
+        rewriting = true
+        errorMessage = nil
+        progress = nil
+
+        let personId = person.id
+        refreshTask = model.track {
+            do {
+                let extractor = try model.makeExtractor(factCheck: true)
+                for await event in await extractor.run(personIds: [personId], role: .deep) {
+                    guard !Task.isCancelled else {
+                        await extractor.cancel()
+                        break
+                    }
+                    progress = event
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+
+            refreshing = false
+            rewriting = false
+            progress = nil
+            guard !Task.isCancelled else { return }
+            load()
+            onChanged()
+        }
+    }
+
     /// Abandons a refresh whose answer has stopped mattering — the screen is going away, or is
     /// about to be about somebody else.
     private func cancelRefresh() {
         refreshTask?.cancel()
         refreshTask = nil
         refreshing = false
+        rewriting = false
         progress = nil
     }
 }

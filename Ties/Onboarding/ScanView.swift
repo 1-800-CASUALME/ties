@@ -92,6 +92,10 @@ struct ScanView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
 
+            if keyWasRefused {
+                keyRefusedAction
+            }
+
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
@@ -133,6 +137,32 @@ struct ScanView: View {
                 if useIt { switchTo(choice.id) }
             }
         }
+    }
+
+    // MARK: - A refused key
+
+    /// Whether the scanner's banner is the one about a key the engine wouldn't take. Matched on
+    /// the words `Scanner.keyRefusedNotice` builds, which is the only notice the user can
+    /// actually do something about — and what they can do about it is in Settings, not here.
+    private var keyWasRefused: Bool {
+        state.scanProgress.notice?.contains("refused your key") == true
+    }
+
+    /// The way out of the banner above: the key is in Settings › Research, beside the Test
+    /// button that would have caught this before the run started. The engine menu at the top of
+    /// this screen changes engine; only Settings can fix the key.
+    private var keyRefusedAction: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            SettingsLink {
+                Text("Settings…")
+            }
+            .controlSize(.small)
+            .help("Fix the key in Settings › Research")
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .transition(.opacity)
     }
 
     // MARK: - How deep, and which engine
