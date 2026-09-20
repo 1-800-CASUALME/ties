@@ -1,15 +1,48 @@
 import SwiftUI
 import TiesCore
 
+/// How much of each person the middle of the window shows (§2). Presentational only: all three
+/// draw the same people, profiles and candidates, so search and the smart lists work the same
+/// way whichever is chosen.
+enum Density: String, CaseIterable {
+    /// One line per person, for scanning a thousand of them by name.
+    case compact
+    /// A responsive grid of cards, each carrying the whole profile at a glance.
+    case gallery
+    /// One person at a time, full width, scrolled like a timeline.
+    case discover
+
+    var title: String {
+        switch self {
+        case .compact: "Compact"
+        case .gallery: "Gallery"
+        case .discover: "Discover"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .compact: "list.bullet"
+        case .gallery: "square.grid.2x2"
+        case .discover: "rectangle.portrait.on.rectangle.portrait"
+        }
+    }
+}
+
 /// The app proper, once setup is done: lists on the left, people in the middle, one person on
 /// the right.
 ///
-/// It owns the three tables every column reads — people, their profiles, and the best candidate
-/// found for each — because the sidebar filters on all three and the list column shows two of
-/// them. Anything that changes a person calls back into `load()` rather than editing these
-/// copies, so one read is the whole truth on screen.
+/// It owns the tables every column reads — people, their profiles, the best candidate found for
+/// each, what the Mac knows about them, and their channels — because the sidebar filters on some
+/// of them and every density in the middle shows the rest. Anything that changes a person calls
+/// back into `load()` rather than editing these copies, so one read is the whole truth on screen.
 struct MainWindow: View {
     @Environment(AppModel.self) private var model
+
+    /// Held as the raw string the way `UserDefaults` holds it: a value written by an older or
+    /// newer build falls back to the list rather than failing to decode.
+    @AppStorage("mainDensity") private var storedDensity = Density.compact.rawValue
+    private var density: Density { Density(rawValue: storedDensity) ?? .compact }
 
     @State private var sidebar: SidebarItem? = .all
     @State private var selectedId: String?
@@ -20,31 +53,62 @@ struct MainWindow: View {
     @State private var signals: [String: LocalSignals] = [:]
     /// The Reconnect list, worked out with the rest of the load rather than per body pass.
     @State private var reconnect: [Person] = []
+    /// Every person's phone numbers and addresses, so the four actions on a card are a lookup
+    /// rather than a query. A grid of a hundred cards must not make three queries per card (§7).
+    @State private var channels: [String: [Channel]] = [:]
     /// The in-flight read, so anything that changes a person can replace it rather than race it.
     @State private var loadTask: Task<Void, Never>?
     @State private var adding = false
     @State private var errorMessage: String?
 
+    /// Presentation mode (§5): the feed alone on the display, with the sidebar, the list, the
+    /// search field and the toolbar out of the way. ⌃⌘F puts the window into it and takes it
+    /// back out; Escape only takes it out.
+    @State private var presenting = false
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(selection: $sidebar)
         } content: {
             PeopleListView(
                 people: listed,
                 profiles: profiles,
                 best: best,
+                channels: channels,
+                signals: signals,
+                reconnect: reconnect,
+                density: density,
                 selectedId: $selectedId,
                 onAdd: { adding = true }
+            )
+            // A grid of 260-360pt cards needs more than a list of names does, so the column the
+            // dashboard lives in stops being a sidebar-width list when it stops being one.
+            .navigationSplitViewColumnWidth(
+                min: density == .compact ? 280 : 560,
+                ideal: density == .compact ? 340 : 900
             )
             .navigationTitle(title)
             .navigationSubtitle("\(listed.count) people")
         } detail: {
-            detail
+            if presenting {
+                feed
+            } else {
+                detail
+            }
         }
         .frame(minWidth: 900, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity)
+        .toolbar {
+            ToolbarItem {
+                densityPicker
+            }
+        }
+        .toolbar(presenting ? .hidden : .automatic, for: .windowToolbar)
+        .onExitCommand { if presenting { togglePresentation() } }
         .onAppear(perform: load)
         .onChange(of: selectedId) { _, id in model.selectedPersonId = id }
         .onChange(of: model.newPersonRequest) { adding = true }
+        .onChange(of: model.presentationRequest) { togglePresentation() }
         .sheet(isPresented: $adding) {
             PersonEditView(person: nil) { newPerson in
                 load()
@@ -61,6 +125,52 @@ struct MainWindow: View {
                     .padding(.top, 8)
             }
         }
+    }
+
+    // MARK: - Density and presentation
+
+    /// Icons only: the three shapes are what the control is about, and three words would be a
+    /// sentence where a segment will do. Every segment keeps its name for VoiceOver and the
+    /// tooltip.
+    private var densityPicker: some View {
+        Picker("Density", selection: densitySelection) {
+            ForEach(Density.allCases, id: \.self) { option in
+                Image(systemName: option.symbol)
+                    .help(option.title)
+                    .accessibilityLabel(option.title)
+                    .tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("How people are shown")
+        .accessibilityValue(density.title)
+    }
+
+    private var densitySelection: Binding<Density> {
+        Binding(get: { density }, set: { storedDensity = $0.rawValue })
+    }
+
+    /// The feed, built from this window's own tables. Presentation mode has no search field to
+    /// ask a question in, so it opens on Reconnect and what the scans have just written up.
+    private var feed: some View {
+        FeedView(
+            people: listed,
+            profiles: profiles,
+            best: best,
+            channels: channels,
+            signals: signals,
+            reconnect: reconnect,
+            askResults: [],
+            selectedId: $selectedId
+        )
+    }
+
+    /// In and out of presentation. The column visibility goes with it rather than being left to
+    /// the user to put back: the way out of a mode has to be the same gesture as the way in.
+    private func togglePresentation() {
+        presenting.toggle()
+        columnVisibility = presenting ? .detailOnly : .all
     }
 
     // MARK: - Columns
@@ -150,7 +260,7 @@ struct MainWindow: View {
 
     // MARK: - Loading
 
-    /// The four tables this window draws, plus the Reconnect order, read in one pass off the
+    /// The five tables this window draws, plus the Reconnect order, read in one pass off the
     /// main actor.
     ///
     /// `allPeople()` carries a thumbnail per row and `signalsByPerson()` decodes eight JSON
@@ -162,6 +272,7 @@ struct MainWindow: View {
         var profiles: [String: Profile] = [:]
         var best: [String: Candidate] = [:]
         var signals: [String: LocalSignals] = [:]
+        var channels: [String: [Channel]] = [:]
         var reconnect: [Person] = []
         var failure: String?
 
@@ -171,6 +282,10 @@ struct MainWindow: View {
                 profiles = try store.profilesByPerson()
                 best = try store.bestCandidatesByPerson()
                 signals = try store.signalsByPerson()
+                // One query for everyone's numbers and addresses, grouped by person — the cards
+                // act on them, and a card that fetched its own would turn a screen of a grid
+                // into a hundred reads (§7).
+                channels = try store.channelsByPerson(ids: people.map(\.id))
                 reconnect = Self.reconnect(people: people, profiles: profiles, signals: signals)
             } catch {
                 failure = error.localizedDescription
@@ -215,6 +330,7 @@ struct MainWindow: View {
             profiles = snapshot.profiles
             best = snapshot.best
             signals = snapshot.signals
+            channels = snapshot.channels
             reconnect = snapshot.reconnect
             errorMessage = snapshot.failure
             model.loadSmartLists()

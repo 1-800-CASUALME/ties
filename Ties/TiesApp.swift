@@ -11,7 +11,11 @@ struct TiesApp: App {
             RootView()
                 .environment(model)
         }
-        .windowResizability(.contentSize)
+        // `.contentMinSize` rather than `.contentSize`: the gallery's column count is a function
+        // of how wide the window is allowed to get, and a window tied to its content's ideal size
+        // can't fill a display — full screen and a content-sized window are in direct tension
+        // (§5). The floor `MainWindow` sets is still honoured.
+        .windowResizability(.contentMinSize)
         .defaultSize(width: 1000, height: 640)
         .commands {
             // The main window owns the sheet and the refresh; these only ask for them, because
@@ -19,6 +23,14 @@ struct TiesApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Person…") { model.newPersonRequest += 1 }
                     .keyboardShortcut("n")
+                    .disabled(!model.hasCompletedSetup || model.storeFailure != nil)
+            }
+            // Next to the system's own View-menu entries, because that is where "Enter Full
+            // Screen" lives and this is its neighbour: the same display, with everything but
+            // the feed taken off it.
+            CommandGroup(after: .toolbar) {
+                Button("Presentation") { model.presentationRequest += 1 }
+                    .keyboardShortcut("f", modifiers: [.control, .command])
                     .disabled(!model.hasCompletedSetup || model.storeFailure != nil)
             }
             CommandMenu("Research") {
