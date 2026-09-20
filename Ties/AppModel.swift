@@ -369,7 +369,11 @@ final class AppModel {
     /// The web-search pool runs one query per hidden web view, so scanning people two-deep
     /// per view keeps every view busy without queueing a third query behind each of them.
     /// Tavily and Exa are HTTP calls that genuinely overlap, so they get a flat six.
-    private var scanConcurrency: Int {
+    ///
+    /// Readable from outside because it is half of what a run costs: `ResearchEstimate` divides
+    /// the per-person seconds by it, and the line under Select's button would be quoting a
+    /// number the scanner does not actually use if it guessed at this.
+    var scanConcurrency: Int {
         usesWebSearchPool ? 2 * searchPoolSize : 6
     }
 
@@ -641,5 +645,28 @@ final class AppModel {
             collectors.append(collector)
         }
         return SignalCollector(store: store, collectors: collectors)
+    }
+
+    /// The cheap local pass that runs in front of Select, over the file sources that can answer
+    /// "who do you actually talk to" (triage design §3), or `nil` when none of them can.
+    ///
+    /// Only the sources the user has switched on *and* that this Mac will let us open: a locked
+    /// store or an app that isn't installed has nothing to sweep, and a pass over no sources is
+    /// a progress spinner in front of a screen for no reason. Nil rather than an empty service
+    /// so the caller can skip the wait rather than stage it.
+    ///
+    /// Mail is not here. It conforms to `SourceCollector` like the other two but not to
+    /// `TriageSource`: its index is a per-person read rather than one indexed sweep, and §3 is
+    /// explicit that triage may not walk the address book person by person.
+    func makeTriageService() -> TriageService? {
+        var triageSources: [any TriageSource] = []
+        for source in SourcesModel.all where source.id != SourcesModel.contactsId {
+            guard sources.isEnabled(source.id), sources.statuses[source.id] == .ready else { continue }
+            guard let collector = SourcesModel.fileCollector(source.id, userNames: sources.userNames) else { continue }
+            guard let triageSource = collector as? any TriageSource else { continue }
+            triageSources.append(triageSource)
+        }
+        guard !triageSources.isEmpty else { return nil }
+        return TriageService(store: store, sources: triageSources)
     }
 }

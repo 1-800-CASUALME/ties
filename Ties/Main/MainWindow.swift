@@ -38,6 +38,7 @@ struct MainWindow: View {
             )
             .navigationTitle(title)
             .navigationSubtitle("\(listed.count) people")
+            .toolbar { reviewAllToolbarItem }
         } detail: {
             detail
         }
@@ -61,6 +62,7 @@ struct MainWindow: View {
                     .padding(.top, 8)
             }
         }
+        .overlay { reviewAllDeck }
     }
 
     // MARK: - Columns
@@ -221,6 +223,63 @@ struct MainWindow: View {
             if let selectedId, !people.contains(where: { $0.id == selectedId }) {
                 self.selectedId = nil
             }
+        }
+    }
+
+    // MARK: - Review all
+
+    /// The people the deck is asking about, in deck order. Non-nil while it is up.
+    @State private var reviewDeckIds: [String]?
+
+    /// The same deck setup uses, over the Unsure list (triage design §6): the whole pile of
+    /// doubtful people a card at a time instead of one sheet opening per person. Only on that
+    /// list, because it is the only one where every row is a question.
+    @ToolbarContentBuilder
+    private var reviewAllToolbarItem: some ToolbarContent {
+        if sidebar == .unsure, !listed.isEmpty {
+            ToolbarItem {
+                Button(action: openReviewAll) {
+                    Label("Review all", systemImage: "rectangle.stack")
+                }
+                .help("Go through them one card at a time")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var reviewAllDeck: some View {
+        if let reviewDeckIds {
+            ZStack {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .ignoresSafeArea()
+                CardDeck(personIds: reviewDeckIds) {
+                    self.reviewDeckIds = nil
+                    load()
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// Orders the list into a deck. The candidates behind each row are a query per person, so
+    /// they are read off the main actor even though the click that asked for them was a click.
+    private func openReviewAll() {
+        let ids = listed.map(\.id)
+        let store = model.store
+        model.track {
+            let ordered = await Task.detached { () -> [String] in
+                var found: [Person] = []
+                var candidates: [String: [Candidate]] = [:]
+                for id in ids {
+                    guard let person = try? store.person(id: id) else { continue }
+                    found.append(person)
+                    candidates[id] = (try? store.candidates(personId: id)) ?? []
+                }
+                return DeckOrder.order(found, candidates: candidates)
+            }.value
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { reviewDeckIds = ordered }
         }
     }
 }

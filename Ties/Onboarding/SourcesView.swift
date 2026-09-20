@@ -10,12 +10,19 @@ import TiesCore
 /// Statuses are re-checked while the step is on screen, because Full Disk Access is granted in
 /// System Settings — another app, another window — and the rows have to notice by themselves when
 /// the user comes back.
+///
+/// Continue runs the triage pass before moving on (triage design §3): a few seconds of reading
+/// this Mac's own chat stores for two numbers per person, so that the next screen can sort the
+/// address book by who the user actually talks to instead of by the alphabet.
 struct SourcesView: View {
     @Environment(AppModel.self) private var model
     @Environment(WizardState.self) private var state
 
     /// How often the rows re-check themselves while this step is up.
     private static let recheckInterval = Duration.seconds(3)
+
+    /// The triage pass in flight, kept so leaving the step stops it.
+    @State private var triageTask: Task<Void, Never>?
 
     private var sources: SourcesModel { model.sources }
 
@@ -40,12 +47,31 @@ struct SourcesView: View {
 
             Spacer(minLength: 0)
 
-            PrimaryButton("Continue") { state.next() }
+            if triageTask == nil {
+                PrimaryButton("Continue", action: triageThenContinue)
+            } else {
+                triageCaption
+            }
         }
         .padding(.horizontal, 40)
         .padding(.vertical, 24)
         .animation(.snappy, value: sources.needsAccess)
+        .animation(.snappy, value: triageTask == nil)
         .task { await recheckWhileVisible() }
+        .onDisappear(perform: cancelTriage)
+    }
+
+    /// What the wait looks like: one line, no bar. Triage is one indexed sweep per store and has
+    /// no per-person progress to report — a determinate bar would have to invent one.
+    private var triageCaption: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Looking at who you talk to…")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .transition(.opacity)
     }
 
     private var rows: some View {
@@ -118,5 +144,42 @@ struct SourcesView: View {
                 return
             }
         }
+    }
+
+    // MARK: - Triage
+
+    /// Sweeps the chat stores for recency and counts, then moves on.
+    ///
+    /// Nothing about it can stop the wizard. With every file source off or locked there is no
+    /// service to build and Continue behaves exactly as it always did; a sweep that throws —
+    /// Full Disk Access withdrawn between the status check and the read — is swallowed, because
+    /// the next screen degrades to Thin and Silent by itself rather than needing to be told.
+    private func triageThenContinue() {
+        guard triageTask == nil else { return }
+        guard let service = model.makeTriageService() else {
+            state.triaged = false
+            state.next()
+            return
+        }
+        state.triaged = false
+        let store = model.store
+        triageTask = model.track {
+            // The ids off the main actor with the rest of the reading: `allPeople()` carries a
+            // thumbnail per row, and at a few thousand contacts that is felt where the window is
+            // drawn.
+            let ids = await Task.detached { (try? store.allPeople().map(\.id)) ?? [] }.value
+            _ = try? await service.run(personIds: ids)
+            guard !Task.isCancelled else { return }
+            triageTask = nil
+            state.triaged = true
+            state.next()
+        }
+    }
+
+    /// Leaving the step — by the dots, by Cancel, or by the Continue that started it — stops the
+    /// sweep. It holds a temporary copy of each store open, and nobody is waiting on it any more.
+    private func cancelTriage() {
+        triageTask?.cancel()
+        triageTask = nil
     }
 }

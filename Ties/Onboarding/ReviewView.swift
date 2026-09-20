@@ -41,6 +41,11 @@ struct ReviewView: View {
     /// The in-flight read of everything on this screen, so a pick can replace it rather than
     /// race it.
     @State private var loadTask: Task<Void, Never>?
+    /// Every candidate per person, kept from the same pass that counted them, so opening the
+    /// deck can order its cards without going back to the database.
+    @State private var candidatesByPerson: [String: [Candidate]] = [:]
+    /// The people the deck is asking about, in deck order. Non-nil while it is up.
+    @State private var deckIds: [String]?
     @State private var errorMessage: String?
 
     /// A lone pending candidate at or above this score is settled enough to leave alone — the
@@ -100,6 +105,26 @@ struct ReviewView: View {
                 load()
             }
         }
+        .overlay { deck }
+    }
+
+    /// The deck over the whole step. macOS has no `fullScreenCover`, and a sheet would be the
+    /// wrong shape anyway: the deck *is* the screen while it is up, and the rows behind it are
+    /// what it is rewriting.
+    @ViewBuilder
+    private var deck: some View {
+        if let deckIds {
+            ZStack {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .ignoresSafeArea()
+                CardDeck(personIds: deckIds) {
+                    self.deckIds = nil
+                    load()
+                }
+            }
+            .transition(.opacity)
+        }
     }
 
     // MARK: - Footer
@@ -125,6 +150,17 @@ struct ReviewView: View {
                 .transition(.opacity)
             }
 
+            // The whole pile of doubtful people in one pass, a card at a time, instead of one
+            // sheet opening per person (§6). The row button stays for the one-off case.
+            if !unsure.isEmpty {
+                Button {
+                    openDeck()
+                } label: {
+                    Label("Review \(unsure.count) unsure", systemImage: "rectangle.stack")
+                }
+                .help("Go through them one card at a time")
+            }
+
             // A re-run in flight is about to rewrite one of these rows; moving on mid-write
             // would extract from results the user never saw.
             PrimaryButton("Continue") { state.next() }
@@ -137,6 +173,14 @@ struct ReviewView: View {
         .padding(.vertical, 16)
         .animation(.snappy, value: judging)
         .animation(.snappy, value: unsure.count)
+    }
+
+    /// Opens the deck over the people the scorer could not settle, hardest question first.
+    private func openDeck() {
+        let doubtful = Set(unsure)
+        withAnimation(.snappy) {
+            deckIds = DeckOrder.order(people.filter { doubtful.contains($0.id) }, candidates: candidatesByPerson)
+        }
     }
 
     /// The judge's control, which is two different things depending on who would answer.
@@ -312,6 +356,9 @@ struct ReviewView: View {
         var people: [Person] = []
         var best: [String: Candidate] = [:]
         var candidateCounts: [String: Int] = [:]
+        /// Kept as well as counted, so the deck can be ordered without a second pass over the
+        /// same rows: these are already in hand by the time the count is taken.
+        var candidatesByPerson: [String: [Candidate]] = [:]
         var selfLinked: Set<String> = []
         var unsure: [String] = []
         var signals: [String: LocalSignals] = [:]
@@ -330,6 +377,7 @@ struct ReviewView: View {
                 for person in people {
                     let candidates = try store.candidates(personId: person.id)
                     candidateCounts[person.id] = candidates.count
+                    candidatesByPerson[person.id] = candidates
 
                     if let best = best[person.id],
                        try store.evidence(candidateId: best.id).contains(where: { $0.kind == .selfLink }) {
@@ -368,6 +416,7 @@ struct ReviewView: View {
         people = snapshot.people
         best = snapshot.best
         candidateCounts = snapshot.candidateCounts
+        candidatesByPerson = snapshot.candidatesByPerson
         selfLinked = snapshot.selfLinked
         unsure = snapshot.unsure
         signals = snapshot.signals

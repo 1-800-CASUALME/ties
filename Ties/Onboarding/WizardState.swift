@@ -41,6 +41,22 @@ final class WizardState {
     /// Person ids (equal to `ImportedContact.identifier` after the sync) chosen for research.
     var selectedIds: Set<String> = []
 
+    /// Whether the triage pass in front of Select has finished (triage design §3).
+    ///
+    /// Select draws its tiers either way — a card alone already decides Thin, and an email with
+    /// an employer already decides Known — but Close and Silent are only real once somebody has
+    /// read the chat stores. While this is false the screen says so, rather than telling the
+    /// user there is nobody they talk to.
+    var triaged = false
+    /// Where Select's stepper has put the line between Close and Known. Here rather than on the
+    /// screen so that coming back to Select finds the thresholds the user set, not the defaults
+    /// (§4).
+    var thresholds = TierThresholds()
+    /// Whether Select's "include people I've never talked to" switch is on, which selects the
+    /// Silent tier. Off to begin with: research costs seconds and, with Lookup configured, money
+    /// per person, and somebody who has never been messaged is the least likely to be worth it.
+    var includeSilent = false
+
     var scanProgress = ScanProgress(completed: 0, total: 0)
     /// The signal collection that runs on the Research step before the scanner, kept apart from
     /// `scanProgress` so the two runs can't be read as one: they cover the same people but count
