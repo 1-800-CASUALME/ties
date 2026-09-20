@@ -8,6 +8,10 @@ import TiesCore
 /// the people you haven't talked to in months, the ones a scan has just written up, and the ones
 /// whose match is still unresolved. Everything it shows is still drawn from the same tables the
 /// list gets, narrowed by the same search field.
+///
+/// The order itself is `FeedOrder`, in `TiesCore`, over ids and a clock it is handed — the one
+/// piece of judgement on this screen, and so the one piece worth testing rather than looking at.
+/// This view only turns the ids it gets back into people.
 struct FeedView: View {
     let people: [Person]
     let profiles: [String: Profile]
@@ -19,9 +23,15 @@ struct FeedView: View {
     let reconnect: [Person]
     /// The ids the search field's question ranked, best first. Empty when nothing was asked.
     let askResults: [String]
+    /// Whether `people` is what survived a typed filter rather than the whole list — which is
+    /// what tells the order that having matched the field is itself a reason to be shown.
+    let narrowedByQuery: Bool
     @Binding var selectedId: String?
 
     var body: some View {
+        // Worked out once for the pass: the order builds a dictionary of every person, and
+        // `body` runs on every scroll, hover and keystroke.
+        let order = order
         if order.isEmpty {
             ContentUnavailableView {
                 Label("Nothing to catch up on", systemImage: "sparkles.rectangle.stack")
@@ -32,76 +42,47 @@ struct FeedView: View {
             ScrollView(.vertical) {
                 LazyVStack(spacing: 24) {
                     ForEach(order) { person in
-                        PersonCard(
-                            person: person,
-                            profile: profiles[person.id],
-                            best: best[person.id],
-                            channels: channels[person.id] ?? [],
-                            signals: signals[person.id],
-                            size: .full,
-                            justExtracted: FeedOrder.isRecent(profiles[person.id])
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: PersonCard.cornerRadius))
-                        .onTapGesture { selectedId = person.id }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel(person.displayName)
-                        .accessibilityAction(named: "Show \(person.displayName)") { selectedId = person.id }
+                        card(person)
                     }
                 }
-                .padding(20)
+                .scrollTargetLayout()
             }
-            // The system's own scroll physics, snapping card to card, and nothing that moves
-            // when the user isn't moving it — which is also what Reduce Motion leaves it as (§6).
-            .scrollTargetBehavior(.paging)
+            // Card to card, not viewport to viewport: a `.full` card is as tall as the person it
+            // is about, so `.paging` — which snaps by the screenful — would drift out of step
+            // with the cards within a screen or two, which is the drift §4 exists to avoid.
+            .contentMargins(20, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
         }
     }
 
-    /// Who to think about, in the order §4 asks for: whoever answers the question currently in
-    /// the search field, then the people worth reconnecting with, then whoever a scan has just
-    /// written up, then whoever's match is still waiting on a decision. Each person appears once,
-    /// at the highest reason they qualified for.
+    private func card(_ person: Person) -> some View {
+        PersonCard(
+            person: person,
+            profile: profiles[person.id],
+            best: best[person.id],
+            channels: channels[person.id] ?? [],
+            signals: signals[person.id],
+            size: .full,
+            justExtracted: profiles[person.id].map { FeedOrder.isRecent($0.extractedAt) } ?? false
+        )
+        .contentShape(RoundedRectangle(cornerRadius: PersonCard.cornerRadius))
+        .onTapGesture { selectedId = person.id }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(person.displayName)
+        .accessibilityAction(named: "Show \(person.displayName)") { selectedId = person.id }
+    }
+
+    /// The ids `FeedOrder` settled on, as people again.
     private var order: [Person] {
         let byId = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen: Set<String> = []
-        var ordered: [Person] = []
-
-        // Ids from outside this list — a Reconnect entry the search field has since narrowed
-        // away, an answer about somebody in another smart list — simply don't appear.
-        func add(_ ids: [String]) {
-            for id in ids {
-                guard let person = byId[id], seen.insert(id).inserted else { continue }
-                ordered.append(person)
-            }
-        }
-
-        add(askResults)
-        add(reconnect.map(\.id))
-        add(justExtracted.map(\.id))
-        add(people.filter { best[$0.id]?.status == .pending }.map(\.id))
-        return ordered
-    }
-
-    /// People a scan has written up in the last day, newest first — so a scan that finishes has
-    /// somewhere to be seen.
-    private var justExtracted: [Person] {
-        people
-            .compactMap { person in profiles[person.id].map { (person: person, at: $0.extractedAt) } }
-            .filter { FeedOrder.isRecent($0.at) }
-            .sorted { $0.at > $1.at }
-            .map(\.person)
-    }
-}
-
-/// What "just extracted" means, in one place: the feed orders by it and the gallery puts the
-/// sparkle on it, and the two must agree about which cards are new (§6).
-enum FeedOrder {
-    private static let window: TimeInterval = 24 * 60 * 60
-
-    static func isRecent(_ date: Date) -> Bool {
-        date > Date.now.addingTimeInterval(-window)
-    }
-
-    static func isRecent(_ profile: Profile?) -> Bool {
-        profile.map { isRecent($0.extractedAt) } ?? false
+        let ids = FeedOrder.ids(
+            pool: people.map(\.id),
+            askResults: askResults,
+            reconnect: reconnect.map(\.id),
+            extractedAt: profiles.mapValues(\.extractedAt),
+            pending: people.filter { best[$0.id]?.status == .pending }.map(\.id),
+            narrowedByQuery: narrowedByQuery
+        )
+        return ids.compactMap { byId[$0] }
     }
 }

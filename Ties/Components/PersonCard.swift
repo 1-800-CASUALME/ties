@@ -36,6 +36,13 @@ struct PersonCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
+    /// A grid card's height, and the height of one line of its summary. Both grow with the user's
+    /// text size: at a large accessibility size a card fixed at 300 points would clip its own
+    /// chips, and a summary clipped at a hard-coded line height would fade through a glyph rather
+    /// than after one.
+    @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 300
+    @ScaledMetric(relativeTo: .callout) private var summaryLineHeight: CGFloat = 17
+
     init(
         person: Person,
         profile: Profile?,
@@ -136,10 +143,10 @@ struct PersonCard: View {
                 .allowsHitTesting(hovering)
         }
         .padding(14)
-        // A fixed height, so a grid row isn't as tall as its wordiest card and every other card
-        // in it floats in whitespace. Everything on a card is already bounded — two lines of
-        // summary, four chips, one line of sources — so nothing is lost to it.
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 300, alignment: .topLeading)
+        // One height for every card, so a grid row isn't as tall as its wordiest card with every
+        // other card in it floating in whitespace. Everything on a card is already bounded — two
+        // lines of summary, four chips, one line of sources — so nothing is lost to it.
+        .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .topLeading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
         .shadow(color: .black.opacity(hovering ? 0.18 : 0.06), radius: hovering ? 8 : 2, y: hovering ? 3 : 1)
         // Two points, 120ms — and nothing at all with Reduce Motion on, where the buttons still
@@ -244,7 +251,7 @@ struct PersonCard: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: CGFloat(lines) * 17, alignment: .top)
+                .frame(height: CGFloat(lines) * summaryLineHeight, alignment: .top)
                 .clipped()
                 .mask(
                     LinearGradient(
@@ -266,16 +273,19 @@ struct PersonCard: View {
     /// be scrolled rather than read to the end.
     @ViewBuilder
     private var sourceRows: some View {
-        let urls = sourceURLs.prefix(5)
-        if !urls.isEmpty {
+        let pages = citedPages.prefix(5)
+        if !pages.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(urls, id: \.absoluteString) { url in
+                ForEach(pages, id: \.url.absoluteString) { page in
                     HStack(spacing: 8) {
+                        // The name of the site is right beside it; a glyph saying "a web page"
+                        // twice is only slower to listen to.
                         Image(systemName: "safari")
                             .imageScale(.small)
                             .foregroundStyle(.secondary)
-                        Link(SiteName.of(url.host() ?? url.absoluteString), destination: url)
-                        Text(url.host().map { $0 + url.path() } ?? url.absoluteString)
+                            .accessibilityHidden(true)
+                        Link(SiteName.of(page.host), destination: page.url)
+                        Text(page.host + page.url.path())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -297,19 +307,25 @@ struct PersonCard: View {
 
     private var sourceNames: [String] {
         var seen: [String] = []
-        for url in sourceURLs {
-            guard let host = url.host() else { continue }
-            let name = SiteName.of(host)
+        for page in citedPages {
+            let name = SiteName.of(page.host)
             if !name.isEmpty, !seen.contains(name) { seen.append(name) }
         }
         return seen
+    }
+
+    /// One page behind this profile, with the host already taken off it: both the line on a card
+    /// and the rows in the feed want it, and a page that has no host never becomes one of these.
+    private struct CitedPage {
+        var url: URL
+        var host: String
     }
 
     /// The pages behind this profile. The detail view asks the store for them; a card can't —
     /// a grid of a hundred would be a hundred more reads — so it names the pages the facts
     /// themselves cite, plus the page the match was made on, which is the same set the detail
     /// view's list is built from.
-    private var sourceURLs: [URL] {
+    private var citedPages: [CitedPage] {
         var strings: [String] = []
         if let best { strings.append(best.primaryURL) }
         if let facts = profile?.facts {
@@ -318,14 +334,14 @@ struct PersonCard: View {
         }
 
         var seen: Set<String> = []
-        var urls: [URL] = []
+        var pages: [CitedPage] = []
         for string in strings {
-            guard let url = URL(string: string), url.host() != nil,
+            guard let url = URL(string: string), let host = url.host(),
                   seen.insert(url.absoluteString).inserted
             else { continue }
-            urls.append(url)
+            pages.append(CitedPage(url: url, host: host))
         }
-        return urls
+        return pages
     }
 
     /// The lift and the fade, or nothing at all when the user has asked for less movement.
@@ -340,8 +356,9 @@ struct PersonCard: View {
 /// When you last talked, in as few words as a row has room for — "3 weeks ago" — and nothing at
 /// all when this Mac has never seen the two of you talk.
 ///
-/// The same `RelativeDateTimeFormatter` `RelationshipRow` uses, so the stamp on a compact row and
-/// the sentence in a detail header never disagree about how long ago three weeks was.
+/// It owns the app's one relative-date formatter. `RelationshipRow` says the same thing inside a
+/// sentence and asks this for the words, so a stamp on a compact row and the line in a detail
+/// header can't end up disagreeing about how long ago three weeks was.
 struct RelativeStamp: View {
     let date: Date?
 
@@ -351,9 +368,14 @@ struct RelativeStamp: View {
         return formatter
     }()
 
+    /// "3 weeks ago", for a caller that wants the words rather than the view.
+    static func words(for date: Date, relativeTo reference: Date = .now) -> String {
+        relative.localizedString(for: date, relativeTo: reference)
+    }
+
     var body: some View {
         if let date {
-            let stamp = Self.relative.localizedString(for: date, relativeTo: .now)
+            let stamp = Self.words(for: date)
             Text(stamp)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -381,15 +403,16 @@ struct CardActions: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            button("Call", symbol: "phone", over: phones, action: Actions.call)
-            button("Message", symbol: "message", over: phones, action: Actions.message)
-            button("Mail", symbol: "envelope", over: emails, action: Actions.mail)
+            button("Call", symbol: "phone", over: phones, missing: "No phone number saved", action: Actions.call)
+            button("Message", symbol: "message", over: phones, missing: "No phone number saved", action: Actions.message)
+            button("Mail", symbol: "envelope", over: emails, missing: "No email address saved", action: Actions.mail)
             // The real WhatsApp mark belongs to the Sources screen, which has an app bundle to
             // take it from; a button uses the symbol, the way `RelationshipRow` does.
             button(
                 "WhatsApp",
                 symbol: "bubble.left.and.bubble.right",
                 over: whatsappable,
+                missing: "No international number saved",
                 value: \.normalized,
                 action: Actions.whatsapp
             )
@@ -398,10 +421,15 @@ struct CardActions: View {
 
     /// One action. Clicking uses the first number or address; Control-clicking offers all of
     /// them, labelled the way the detail view's pills label them.
+    ///
+    /// `missing` names what is actually absent rather than the button — "No whatsapp details"
+    /// says nothing a user can act on, and "No international number saved" says which number to
+    /// go and add.
     private func button(
         _ title: String,
         symbol: String,
         over options: [Channel],
+        missing: String,
         value: KeyPath<Channel, String> = \.value,
         action: @escaping (String) -> Void
     ) -> some View {
@@ -413,7 +441,7 @@ struct CardActions: View {
         .buttonStyle(.bordered)
         .clipShape(Circle())
         .disabled(options.isEmpty)
-        .help(options.isEmpty ? "No \(title.lowercased()) details for \(person.displayName)" : title)
+        .help(options.isEmpty ? "\(missing) for \(person.displayName)" : title)
         .accessibilityLabel("\(title) \(person.displayName)")
         .contextMenu {
             ForEach(options.indices, id: \.self) { index in

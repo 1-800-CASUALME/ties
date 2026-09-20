@@ -14,6 +14,7 @@ import TiesCore
 /// them — and the question that ranks them — has to be the same one whichever is on screen (§2).
 struct PeopleListView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let people: [Person]
     let profiles: [String: Profile]
@@ -85,7 +86,9 @@ struct PeopleListView: View {
                 feed
             }
         }
-        .animation(.snappy, value: results)
+        // An answer arriving used to move one list; it now moves the gallery and the feed as
+        // well, so it honours Reduce Motion like everything else the dashboard animates (§6).
+        .animation(reduceMotion ? nil : .snappy, value: results)
         .searchable(text: $query, placement: .toolbar, prompt: "Search or ask…")
         .onSubmit(of: .search) { runAsk(debounced: false) }
         .onChange(of: query) { _, text in queryChanged(text) }
@@ -185,8 +188,17 @@ struct PeopleListView: View {
             signals: signals,
             reconnect: reconnect,
             askResults: results.map(\.personId),
+            narrowedByQuery: filtering,
             selectedId: $selectedId
         )
+    }
+
+    /// Whether the field holds plain filter text. It is what makes `narrowed` a narrowing rather
+    /// than a copy of everyone, and what tells the feed that having matched the field is itself a
+    /// reason to show someone — otherwise a typed name empties a feed whose four bands the person
+    /// happens not to be in.
+    private var filtering: Bool {
+        mode == .filter && !query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// Works out the people the gallery and the feed show: everyone when the field is empty,
@@ -198,11 +210,11 @@ struct PeopleListView: View {
     /// instead, and narrowing to the words of the question first would throw most of it away.
     private func narrow() {
         guard density != .compact else { return }
-        let text = query.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, !text.hasPrefix("?"), mode == .filter else {
+        guard filtering else {
             narrowed = people
             return
         }
+        let text = query.trimmingCharacters(in: .whitespaces)
         let matches = (try? model.store.people(matchingNameOrDigits: text)) ?? []
         let ids = Set(matches.map(\.id))
         narrowed = people.filter { ids.contains($0.id) }

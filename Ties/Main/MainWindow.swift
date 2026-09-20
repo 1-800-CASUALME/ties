@@ -162,6 +162,7 @@ struct MainWindow: View {
             signals: signals,
             reconnect: reconnect,
             askResults: [],
+            narrowedByQuery: false,
             selectedId: $selectedId
         )
     }
