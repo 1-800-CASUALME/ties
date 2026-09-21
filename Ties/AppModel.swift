@@ -137,6 +137,7 @@ final class AppModel {
         let cache = DiskCache(directory: DiskCache.defaultDirectory)
         let http = URLSessionHTTPClient(cache: cache)
         let embedder = NLContextualEmbedder()
+        AppModel.dropMachineWrittenModels(defaults: defaults)
 
         self.defaults = defaults
         // A database that had to be moved aside is empty now; run setup again rather than
@@ -574,6 +575,32 @@ final class AppModel {
     func setProviderConfig(_ config: ProviderConfig) {
         guard let data = try? JSONEncoder().encode(config) else { return }
         defaults.set(data, forKey: Keys.providerConfigPrefix + config.id)
+    }
+
+    /// Clears `ProviderConfig.model` from every saved config that nobody typed it into.
+    ///
+    /// Until roles existed, the provider fields wrote the catalogue's own default model into
+    /// each provider's config whenever it was selected — including for the providers whose
+    /// Model field is never shown, which is all of them except a local server and a custom
+    /// endpoint. That copy outranks `spec.defaultFastModel` for both roles, so every install
+    /// that has been through setup would resolve `.fast` and `.deep` to the same model and
+    /// routing would do nothing at all, silently, until the user happened to open Settings.
+    ///
+    /// Run at launch, before anything reads a config. Idempotent: once the copy is gone there
+    /// is nothing left to drop, and a config for a provider that isn't in the catalogue, or one
+    /// whose Model field the user can actually see, is left exactly as it is.
+    private static func dropMachineWrittenModels(defaults: UserDefaults) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Keys.providerConfigPrefix) {
+            let id = String(key.dropFirst(Keys.providerConfigPrefix.count))
+            guard let spec = ProviderCatalog.spec(id), spec.tier != .local, spec.tier != .custom else { continue }
+            guard let data = defaults.data(forKey: key),
+                  var config = try? JSONDecoder().decode(ProviderConfig.self, from: data),
+                  config.model != nil
+            else { continue }
+            config.model = nil
+            guard let migrated = try? JSONEncoder().encode(config) else { continue }
+            defaults.set(migrated, forKey: key)
+        }
     }
 
     // MARK: - Apple Intelligence

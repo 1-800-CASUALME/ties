@@ -74,3 +74,27 @@ struct NamedBackend: SearchBackend {
     #expect(notices.contains(Scanner.keyRefusedNotice(engine: "Tavily", fallback: "DuckDuckGo")))
     #expect(try store.counts(kind: .scan)[.done] == 5)
 }
+
+/// The banner has to name the engine whose key is bad even when the query went to two engines
+/// at once: that name is the only part of it the user can act on.
+@Test func aRefusedKeyNamesTheChosenEngineEvenWhenASecondOpinionWasAsked() async throws {
+    let store = try Store.inMemory()
+    let people = (0..<5).map { Person(givenName: "P\($0)", familyName: "Test", organization: "Acme") }
+    try store.upsertPeople(people, channels: [])
+    let refused = FailingBackend(id: "tavily", error: SearchBackendError.unauthorized)
+    let free = NamedBackend(id: "duckduckgo")
+    // What a thorough run with the second opinion on actually builds: the chosen engine and the
+    // free one asked together, with the free one also standing by as the fallback.
+    let scanner = Scanner(
+        store: store,
+        probes: [SearchProbe(backend: FanOutSearchBackend(primary: refused, secondary: free), mode: .quick)],
+        client: FakeHTTP(),
+        mode: .quick,
+        concurrency: 1,
+        searchFallback: free
+    )
+    var notices: [String] = []
+    for await p in await scanner.run(personIds: people.map(\.id)) { if let n = p.notice { notices.append(n) } }
+    #expect(notices.contains(Scanner.keyRefusedNotice(engine: "Tavily", fallback: "DuckDuckGo")))
+    #expect(!notices.contains { $0.contains("two engines") })
+}

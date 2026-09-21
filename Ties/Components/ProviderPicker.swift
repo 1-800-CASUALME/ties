@@ -91,7 +91,10 @@ struct ProviderFields: View {
         .onChange(of: spec.id, initial: true) { loadFields() }
         .onChange(of: apiKey) { _, key in saveAPIKey(key) }
         .onChange(of: baseURL) { saveConfig() }
-        .onChange(of: modelName) { saveConfig() }
+        .onChange(of: modelName) { previous, current in
+            followModelField(from: previous, to: current)
+            saveConfig()
+        }
         .onChange(of: routing) { saveConfig() }
         .onChange(of: fastModel) { saveConfig() }
         .onChange(of: deepModel) { saveConfig() }
@@ -128,16 +131,17 @@ struct ProviderFields: View {
     /// Whether this provider has two models to choose between at all.
     ///
     /// Three transports take no model: Apple Intelligence is the one model on this Mac, and the
-    /// Codex and Gemini CLIs run whatever they were configured with outside Ties. A switch over
-    /// them would be a control that does nothing, which is worse than no control. Everything
-    /// else either names a smaller model in the catalogue or lets one be typed.
+    /// Codex and Gemini CLIs run whatever they were configured with outside Ties. Past those,
+    /// the question is whether there is a second model to route *to*: one the catalogue names,
+    /// or one the user types. Nine paid-cloud entries have neither — both fields would prefill
+    /// with the same model and the switch would change nothing — so they show no rows either, on
+    /// the same argument.
     private var canRoute: Bool {
         switch spec.transport {
         case .appleFoundation, .codexCLI, .geminiCLI:
             return false
         case .openAIChat, .anthropic, .claudeCLI:
-            return spec.defaultFastModel != nil
-                || [.local, .custom, .paidCloud, .freeCloud, .cli].contains(spec.tier)
+            return spec.defaultFastModel != nil || showsModelField
         }
     }
 
@@ -154,22 +158,39 @@ struct ProviderFields: View {
         baseURL = config?.baseURL ?? spec.defaultBaseURL ?? ""
         modelName = config?.model ?? spec.defaultModel ?? ""
         routing = config?.routing ?? true
-        fastModel = ProviderFactory.model(for: .fast, spec: spec, config: roleConfig(config)) ?? ""
-        deepModel = ProviderFactory.model(for: .deep, spec: spec, config: roleConfig(config)) ?? ""
+        // A stored role model is one somebody typed (see `saveConfig`); anything else follows
+        // from the Model field and the catalogue.
+        fastModel = config?.fastModel ?? roleDefault(.fast, model: modelName) ?? ""
+        deepModel = config?.deepModel ?? roleDefault(.deep, model: modelName) ?? ""
     }
 
-    /// The saved config as the *roles* should read it.
+    /// What a role runs on when nobody has typed anything into its field: the Model field if
+    /// this provider has one, else the catalogue's model for that role.
     ///
-    /// `ProviderConfig.model` outranks the catalogue for both roles, which is right for a model
-    /// somebody typed — and wrong for the copy of its own default model that this view has been
-    /// writing into every cloud provider's config since before roles existed. Left in, that copy
-    /// would hide `defaultFastModel` and the two fields below would come up identical, so
-    /// routing would silently do nothing for every config written before this build. It is
-    /// ignored here, and `saveConfig` stops writing it.
-    private func roleConfig(_ config: ProviderConfig?) -> ProviderConfig? {
-        guard var config, !showsModelField else { return config }
-        config.model = nil
-        return config
+    /// This is the baseline the two fields are filled from and, in `saveConfig`, measured
+    /// against — a field still showing the baseline is not an override and is not stored. That
+    /// is what keeps `ProviderConfig.model` meaningful: it outranks the catalogue for both roles
+    /// but loses to a stored role model, so a role model quietly saved from the catalogue's own
+    /// default would make the Model field a no-op — a local-server user would type `qwen3`, see
+    /// it accepted, and have every call still go to `llama3.2`.
+    private func roleDefault(_ role: ProviderRole, model single: String) -> String? {
+        ProviderFactory.model(
+            for: role,
+            spec: spec,
+            config: ProviderConfig(id: spec.id, model: showsModelField ? trimmed(single) : nil)
+        )
+    }
+
+    /// Keeps a role field in step with the Model field it was showing. A field the user has
+    /// typed something else into is theirs and stays put; one that was simply echoing the
+    /// single model follows it, so editing Model moves both roles with it.
+    private func followModelField(from previous: String, to current: String) {
+        if fastModel == (roleDefault(.fast, model: previous) ?? "") {
+            fastModel = roleDefault(.fast, model: current) ?? ""
+        }
+        if deepModel == (roleDefault(.deep, model: previous) ?? "") {
+            deepModel = roleDefault(.deep, model: current) ?? ""
+        }
     }
 
     private func saveAPIKey(_ key: String) {
@@ -183,6 +204,12 @@ struct ProviderFields: View {
     /// Writes every field of this provider's config at once, because it is one stored JSON blob
     /// and a partial write is a lost field. `extraHeaders` has no field of its own and is
     /// carried through rather than dropped.
+    ///
+    /// Only what somebody actually chose is stored. The single model is written where its field
+    /// is shown and nowhere else — the copy of the catalogue's own default that this view used
+    /// to write into every cloud provider's config outranked `defaultFastModel` and would leave
+    /// routing doing nothing. A role model is written only where it differs from what it would
+    /// resolve to anyway, so it can never shadow the Model field the user typed into.
     private func saveConfig() {
         let existing = model.providerConfig(for: spec.id)
         model.setProviderConfig(
@@ -190,12 +217,19 @@ struct ProviderFields: View {
                 id: spec.id,
                 baseURL: trimmed(baseURL),
                 model: showsModelField ? trimmed(modelName) : nil,
-                fastModel: canRoute ? trimmed(fastModel) : nil,
-                deepModel: canRoute ? trimmed(deepModel) : nil,
+                fastModel: override(fastModel, role: .fast),
+                deepModel: override(deepModel, role: .deep),
                 routing: routing,
                 extraHeaders: existing?.extraHeaders ?? [:]
             )
         )
+    }
+
+    /// A role field's value, or `nil` when it is only echoing what the role would resolve to
+    /// without it.
+    private func override(_ value: String, role: ProviderRole) -> String? {
+        guard canRoute, let typed = trimmed(value), typed != roleDefault(role, model: modelName) else { return nil }
+        return typed
     }
 
     private func trimmed(_ value: String) -> String? {

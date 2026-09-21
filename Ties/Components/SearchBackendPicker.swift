@@ -89,9 +89,12 @@ struct SearchBackendPicker: View {
                 Label {
                     Text(row.name)
                 } icon: {
-                    Circle()
-                        .fill(row.healthTint(in: model.searchHealth))
-                        .frame(width: 8, height: 8)
+                    // An SF Symbol rather than a `Circle`: a `Picker` in a `Form` is drawn by
+                    // AppKit as a pop-up menu, which renders text and images and quietly drops
+                    // arbitrary shapes. A dot nobody can see is worse than no dot at all.
+                    Image(systemName: "circle.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(row.healthTint(in: model.searchHealth))
                 }
                 .accessibilityLabel("\(row.name), \(row.healthPhrase(in: model.searchHealth))")
                 .tag(row.id)
@@ -135,7 +138,10 @@ struct KeyTestRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button("Test") {
-                Task { await model.searchHealth.test(choice.id) }
+                // Tracked, so a test still in flight when the sheet is dismissed — or when the
+                // database is emptied — is cancelled with everything else rather than living on
+                // to write a verdict about an engine nobody is looking at.
+                model.track { await model.searchHealth.test(choice.id) }
             }
             .disabled(!hasKey || testing)
             .help("Send one query — \"\(SearchHealthCheck.query)\" — to \(choice.name)")

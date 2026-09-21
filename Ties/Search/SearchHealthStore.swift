@@ -40,6 +40,17 @@ final class SearchHealthStore {
     /// watches this dictionary, and nothing watches the defaults.
     private var records: [String: Record] = [:]
 
+    /// Bumped whenever a stored verdict is thrown away. A test that was already in flight
+    /// carries the number it started with and, finding it stale, keeps its answer to itself —
+    /// otherwise a query still running when "Delete Everything" finished would put a row back
+    /// that the user had just been promised was gone.
+    ///
+    /// One counter for every engine rather than one each: forgetting Tavily's verdict abandons
+    /// a test of Exa running at the same moment, which cannot happen from any screen in the app
+    /// (one key field is visible at a time) and costs nothing worse than a Test button coming
+    /// back ready.
+    private var epoch = 0
+
     private let defaults: UserDefaults
     private let client: any HTTPClient
 
@@ -80,7 +91,12 @@ final class SearchHealthStore {
         defer { testing.remove(id) }
 
         guard let backend = AppModel.makeBackend(for: id, defaults: defaults, client: client) else { return }
-        record(await SearchHealthCheck.run(backend), for: id)
+        let started = epoch
+        let health = await SearchHealthCheck.run(backend)
+        // The key may have changed, or everything may have been deleted, while this was in the
+        // air; and a cancelled test is one nobody is waiting for.
+        guard started == epoch, !Task.isCancelled else { return }
+        record(health, for: id)
     }
 
     /// Drops what is known about one engine. Called when its key changes: the verdict was about
@@ -88,6 +104,7 @@ final class SearchHealthStore {
     /// user has no way to argue with.
     func forget(_ id: String) {
         guard records.removeValue(forKey: id) != nil else { return }
+        epoch += 1
         defaults.removeObject(forKey: Self.defaultsPrefix + id)
     }
 
@@ -95,6 +112,7 @@ final class SearchHealthStore {
     /// they answered, is part of what Ties put on this Mac.
     func clear() {
         records.removeAll()
+        epoch += 1
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.defaultsPrefix) {
             defaults.removeObject(forKey: key)
         }

@@ -31,6 +31,9 @@ struct PersonDetailView: View {
     @State private var editing = false
     @State private var picking: Person?
 
+    /// The model a redo would run on, read on appear and whenever the provider changes.
+    @State private var smartModel: String?
+
     @State private var refreshing = false
     /// Whether the run in flight is a redo on the smart model rather than a whole refresh, so
     /// the caption says which of the two the user is watching.
@@ -68,6 +71,9 @@ struct PersonDetailView: View {
             load()
         }
         .onChange(of: model.refreshRequest) { refresh() }
+        // Settings can change the provider — and so which model counts as the smart one — while
+        // this screen is open behind it.
+        .onChange(of: model.selectedProviderId) { readSmartModel() }
         .sheet(isPresented: $editing) {
             PersonEditView(person: person) { _ in
                 load()
@@ -357,10 +363,16 @@ struct PersonDetailView: View {
         return profile.model ?? profile.providerId
     }
 
-    /// The model a redo would run on, as the settings stand right now.
-    private var smartModel: String? {
-        guard let spec = model.selectedProviderId.flatMap(ProviderCatalog.spec) else { return nil }
-        return ProviderFactory.model(for: .deep, spec: spec, config: model.providerConfig(for: spec.id))
+    /// Re-reads the model a redo would run on. Cached rather than computed in `body`: it
+    /// decodes the provider's config out of `UserDefaults`, and `body` runs on every progress
+    /// event of a refresh — dozens of times a minute for an answer that changes when the user
+    /// changes provider and at no other time.
+    private func readSmartModel() {
+        guard let spec = model.selectedProviderId.flatMap(ProviderCatalog.spec) else {
+            smartModel = nil
+            return
+        }
+        smartModel = ProviderFactory.model(for: .deep, spec: spec, config: model.providerConfig(for: spec.id))
     }
 
     /// Offered only where it would change something: a profile the smart model already wrote
@@ -521,6 +533,7 @@ struct PersonDetailView: View {
     /// with the older copy the store still has.
     private func load() {
         flushNote(personId: person.id)
+        readSmartModel()
         do {
             channels = try model.store.channels(personId: person.id)
             profile = try model.store.profile(personId: person.id)
