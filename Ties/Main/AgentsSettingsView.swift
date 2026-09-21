@@ -403,6 +403,11 @@ struct AgentsSettingsView: View {
         // Off the main actor: the file is as long as the user's agents have been busy, and
         // decoding it is not work the window should stop for.
         let loaded = await Task.detached { (try? audit.recent(limit: 100)) ?? [] }.value
+        // Clear runs on this actor too, but it can be drained while the read above is still off
+        // it — and then these are the lines the user just deleted. The stamp we set before
+        // awaiting is the proof nothing intervened: Clear sets `lastSeen` to nil, so a mismatch
+        // here means this answer is about a file that no longer says what it said.
+        guard lastSeen == stamp else { return }
         guard loaded != entries else { return }
         withAnimation(.snappy) { entries = loaded }
     }
@@ -420,7 +425,7 @@ struct AgentsSettingsView: View {
             withAnimation(.snappy) {
                 failure = SaveFailure(
                     control: .trail,
-                    text: "This didn't take. Ties couldn't remove the trail file, so every line below is still on disk. \(error.localizedDescription)"
+                    text: "This didn't take. Ties couldn't remove the trail file, so every line above is still on disk. \(error.localizedDescription)"
                 )
             }
         }
