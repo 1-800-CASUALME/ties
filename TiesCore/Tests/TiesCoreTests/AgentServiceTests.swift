@@ -452,14 +452,62 @@ private func coneService(_ store: Store, _ e: ConeEmbedder, _ scope: AgentScope)
         .contains { $0["id"] as? String == sara.id })
 }
 
+/// Stands in for `NLContextualEmbedder`, which embeds the text it is handed, punctuation and
+/// all: "?falcons Tabuk" and "falcons Tabuk" are two texts, so they are two points. Neither of
+/// the other embedders here can tell them apart — `HashEmbedder` splits punctuation away before
+/// it hashes, `ConeEmbedder` answers one vector for every text — so under either of them a filter
+/// that forgot to strip the query would rank exactly like one that stripped it, and a test of the
+/// stripping would pass whether or not the stripping happened. This one hashes the "?" as a word.
+private struct PunctuatedEmbedder: Embedder {
+    let id = "punctuated-test-v1"
+    private let inner = HashEmbedder()
+
+    func embed(_ text: String) async throws -> [Float] {
+        try await inner.embed(text.replacingOccurrences(of: "?", with: " questionmark "))
+    }
+}
+
 @Test func aLeadingQuestionMarkRanksTheSameWayTheSearchDoes() async throws {
-    let (store, sara, e) = try await coneStore(decoys: 8)
-    // `SearchService` strips the "?" before embedding; so does the filter, or the two would be
-    // ranking different vectors and the filter would not be mirroring the search it filters.
-    let asked = people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "?Growth lead"]))
-    #expect(asked.contains { $0["id"] as? String == sara.id })
-    #expect(people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "?falcons Tabuk"]))
-        .allSatisfy { $0["id"] as? String != sara.id })
+    let store = try Store.inMemory()
+    let e = PunctuatedEmbedder()
+
+    // The two points the one query has, depending on which text is embedded. `SearchService`
+    // strips the "?" before it embeds; so must the filter, or it is ranking a vector the search
+    // never ranked and the answer it lets through is nobody's.
+    let searched = try await e.embed("falcons Tabuk")
+    let typed = try await e.embed("?falcons Tabuk")
+    #expect(Vector.cosine(searched, typed) < 0.95)   // the premise: two texts, two points
+
+    // Six profiles sitting exactly where the stripped query lands, and Sara's sitting exactly
+    // where the typed one does. Ranked against the stripped text she is seventh of seven and
+    // outside a cut of five; ranked against the typed text she is first. Nothing else about the
+    // two runs differs, so who comes back says which text was embedded.
+    for index in 0..<6 {
+        let decoy = Person(givenName: "Decoy\(index)", familyName: "Person")
+        try store.upsertPeople([decoy], channels: [])
+        try store.upsertProfile(Profile(personId: decoy.id, facts: ProfileFacts(occupation: "Consultant \(index)"),
+                                        confidence: 1, providerId: "x", embedding: searched, embedderId: e.id))
+    }
+    let sara = Person(givenName: "Sara", familyName: "Ahmed")
+    try store.upsertPeople([sara], channels: [])
+    try store.upsertProfile(Profile(personId: sara.id, facts: ProfileFacts(occupation: "Growth lead"),
+                                    confidence: 1, providerId: "x", embedding: typed, embedderId: e.id))
+    try store.upsertNote(Note(personId: sara.id, body: "Her brother keeps falcons near Tabuk."))
+
+    func asked(_ scope: AgentScope, _ query: String) async throws -> [[String: Any]] {
+        let service = AgentService(store: store, embedder: e,
+                                   settings: AgentSettings(enabled: true, scope: scope, token: "t"),
+                                   audit: nil, client: "test")
+        return people(try await service.call("find_people", arguments: ["query": query]))
+    }
+
+    // The phrase is in her note and nowhere a lower scope can see, and the ranking the search
+    // itself would have run does not reach her — so she is not confirmed.
+    #expect(try await asked(.profiles, "?falcons Tabuk").allSatisfy { $0["id"] as? String != sara.id })
+    // The scope that may quote a note still answers with her, so the query does find her.
+    #expect(try await asked(.everything, "?falcons Tabuk").contains { $0["id"] as? String == sara.id })
+    // And her own profile words still find her at any scope, "?" or no "?".
+    #expect(try await asked(.profiles, "?Growth lead").contains { $0["id"] as? String == sara.id })
 }
 
 @Test func aGuessedWordCannotHideInsideAVisibleOne() async throws {
@@ -502,4 +550,38 @@ private func coneService(_ store: Store, _ e: ConeEmbedder, _ scope: AgentScope)
     #expect(fm.fileExists(atPath: inFlight.path))   // not ours to remove: it is about to rename itself away
     #expect(AgentSettings.load(from: url)?.token == "t")
     #expect(try fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+}
+
+@Test func theSweepTakesOnlyTheTemporariesThisFileWrote() throws {
+    let directory = tmp()
+    let url = directory.appendingPathComponent("agent.json")
+    let fm = FileManager.default
+
+    // Setting the token is a hand-edit of `agent.json` today, and copying a file aside before
+    // editing it by hand is what people do. This one shares the prefix of our temporaries and
+    // nothing else — it is not one of ours, and it is the user's only copy of whatever it holds.
+    let backup = directory.appendingPathComponent(".agent.json.backup")
+    try Data(#"{"token":"the user's"}"#.utf8).write(to: backup)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: backup.path)
+
+    // A directory named exactly the way a temporary is named. `removeItem(at:)` would take it and
+    // everything under it, so the sweep has to refuse a directory whatever it is called.
+    let nested = directory.appendingPathComponent(".agent.json.\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+    let child = nested.appendingPathComponent("keep.txt")
+    try Data("keep".utf8).write(to: child)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: nested.path)
+
+    // And one that really is ours, so the sweep is doing its job in the same run.
+    let abandoned = directory.appendingPathComponent(".agent.json.\(UUID().uuidString)")
+    try Data(#"{"token":"leaked"}"#.utf8).write(to: abandoned)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: abandoned.path)
+
+    try AgentSettings(enabled: true, token: "t").save(to: url)
+
+    #expect(fm.fileExists(atPath: backup.path))
+    #expect(fm.fileExists(atPath: nested.path))
+    #expect(fm.fileExists(atPath: child.path))
+    #expect(!fm.fileExists(atPath: abandoned.path))
+    #expect(AgentSettings.load(from: url)?.token == "t")
 }

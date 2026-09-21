@@ -119,16 +119,29 @@ public struct AgentSettings: Codable, Sendable, Equatable {
     /// world-readable by default. Only ones older than a minute: a save racing this one is
     /// milliseconds from renaming its own away, and deleting it would break that save rather
     /// than tidy up after it.
+    ///
+    /// Deleting is the one thing this file does that nothing can undo, so an entry has to be
+    /// one `save(to:)` could itself have written before it is touched: the whole name after the
+    /// prefix has to parse as a UUID, and the entry has to be a regular file. The directory
+    /// holds the database the user was told about and the `agent.json` they are invited to edit
+    /// by hand, so `.agent.json.backup` beside it is a plausible thing for them to have made and
+    /// no temporary of ours — and `removeItem(at:)` takes a directory with everything under it,
+    /// which no naming accident should ever be enough to trigger.
     private static func sweepTemporaries(in directory: URL, prefix: String) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             // Not `.skipsHiddenFiles`: the temporaries being swept are dot-prefixed.
             options: [.skipsSubdirectoryDescendants]
         ) else { return }
-        for entry in entries where entry.lastPathComponent.hasPrefix(prefix) {
-            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(prefix),
+                  UUID(uuidString: String(name.dropFirst(prefix.count))) != nil else { continue }
+            let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            let modified = values?.contentModificationDate ?? .distantPast
             if Date.now.timeIntervalSince(modified) > 60 {
                 try? fm.removeItem(at: entry)
             }
