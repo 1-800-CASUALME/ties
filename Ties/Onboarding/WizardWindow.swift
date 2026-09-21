@@ -76,7 +76,10 @@ struct WizardWindow: View {
                     }
                     .buttonStyle(.borderless)
                     .controlSize(.large)
-                    .keyboardShortcut(.cancelAction)
+                    // Lent to the deck while it is up (`WizardState.deckIsOpen`): Escape there
+                    // means "close these cards", and this button would otherwise be offered the
+                    // key first and end the run instead. Clicking still cancels either way.
+                    .keyboardShortcut(state.deckIsOpen ? nil : KeyboardShortcut.cancelAction)
                     .accessibilityLabel("Cancel setup")
                     .help("Cancel and go back to Ties")
                 }

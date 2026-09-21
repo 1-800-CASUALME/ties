@@ -8,6 +8,8 @@ import TiesCore
 /// written through `Store.setCandidateStatus` the moment it is given — so the deck can be walked
 /// away from half way and nothing is lost. `⌘Z` undoes the last ten, which is what makes a deck
 /// trustworthy: a swipe that went the wrong way is the one thing that makes people stop using one.
+/// Escape closes it. Those two are key equivalents on their buttons rather than `onKeyPress`
+/// cases, because both keys are spoken for elsewhere in the window and the earlier path wins.
 struct CardDeck: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -123,12 +125,19 @@ struct CardDeck: View {
 
             Spacer()
 
+            // Escape lives on this button for the reason ⌘Z lives on Undo: a key equivalent is
+            // offered the event before the responder chain that feeds `onKeyPress`, and in the
+            // wizard there is a Cancel button on that earlier path — so a deck that waited for
+            // the responder chain would watch Escape abandon setup instead of closing the deck.
+            // `WizardState.deckIsOpen` keeps that button from claiming the key at the same time;
+            // two controls answering to `.cancelAction` in one window is nobody's answer.
             Button(action: onFinish) {
                 Image(systemName: "xmark.circle.fill")
                     .symbolRenderingMode(.hierarchical)
             }
             .buttonStyle(.borderless)
             .imageScale(.large)
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel("Close the deck")
             .help("Close (Escape)")
         }
@@ -368,12 +377,13 @@ struct CardDeck: View {
     }
 
     /// Handles a key. The keyboard is the deck: left is not them, right is them, down or space
-    /// puts the card back at the end, Escape leaves.
+    /// puts the card back at the end.
     ///
-    /// ⌘Z is not here. It is the Undo button's `keyboardShortcut`, because a key equivalent is
-    /// offered the event before the responder chain this runs on is, and the standard Edit menu's
-    /// own Undo sits on that earlier path. Anything held with Command belongs to a menu, so it is
-    /// passed straight through rather than guessed at.
+    /// Neither ⌘Z nor Escape is here. Both are `keyboardShortcut`s on the buttons that mean them,
+    /// because a key equivalent is offered the event before the responder chain this runs on is,
+    /// and both of those keys already have a claimant on that earlier path — the standard Edit
+    /// menu's Undo, and the wizard's Cancel button. Anything held with Command belongs to a menu,
+    /// so it is passed straight through rather than guessed at.
     private func key(_ press: KeyPress) -> KeyPress.Result {
         guard !press.modifiers.contains(.command) else { return .ignored }
         switch press.key {
@@ -383,8 +393,6 @@ struct CardDeck: View {
             answer(.accept)
         case .downArrow, .space:
             answer(.skip)
-        case .escape:
-            onFinish()
         default:
             return .ignored
         }

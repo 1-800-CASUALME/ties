@@ -81,6 +81,17 @@ final class WizardState {
     var collector: SignalCollector?
     var extractor: Extractor?
 
+    /// Whether a screen has an overlay up that owns the window's keys — in practice the Review
+    /// step's card deck.
+    ///
+    /// The bottom bar's Cancel button carries `.cancelAction`, and a key equivalent is offered
+    /// Escape before any `onKeyPress` in the screen above it ever sees the press. So while the
+    /// deck is up the bar gives that key back: Escape closing a deck is what the user means by
+    /// it, and cancelling setup by accident costs them the whole run. The button itself stays
+    /// clickable — only the shortcut is lent out, so there is no state in which Cancel cannot be
+    /// reached.
+    var deckIsOpen = false
+
     var providerId: String?
     /// What `ProviderDetector` found for each provider id on the provider screen.
     var detections: [String: DetectResult] = [:]

@@ -93,3 +93,24 @@ private func candidate(_ p: Person, _ score: Double, _ status: Candidate.Status 
     ]
     #expect(DeckOrder.order([weak, strong], candidates: byScore) == [strong.id, weak.id])
 }
+
+// The shape that put a number on a button with nothing behind it: the scorer auto-matched one
+// candidate and two more are still pending, so every "is there an open question here?" test that
+// only looks past `accepted` — the judge's, and Review's own until this round — says yes. The deck
+// says no, which is why Review now counts the deck's answer rather than its own.
+@Test func anAutoMatchWithTwoPendingSiblingsIsStillNotInTheDeck() {
+    let settled = person("Settled")
+    let open = person("Open")
+    let order = DeckOrder.order(
+        [settled, open],
+        candidates: [
+            settled.id: [
+                candidate(settled, 4.0, .auto),
+                candidate(settled, 3.0),
+                candidate(settled, 2.5),
+            ],
+            open.id: [candidate(open, 3.0), candidate(open, 2.5)],
+        ]
+    )
+    #expect(order == [open.id])
+}
