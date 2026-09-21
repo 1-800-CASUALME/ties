@@ -29,7 +29,9 @@ struct ReviewView: View {
     /// The provider's verdict per person, as read from the store and as the judge produces it.
     @State private var judgements: [String: Judgement] = [:]
     /// People the scorer left in real doubt: two or more pending candidates, or one that didn't
-    /// score convincingly. Only these are worth an AI call (§7.1).
+    /// score convincingly. Only these are worth an AI call (§7.1) — this is the *judge's* set,
+    /// exactly what `CandidateJudge` would answer about. The deck's set is `deckQueue`, which is
+    /// stricter, and the two are deliberately not the same list.
     @State private var unsure: [String] = []
     @State private var judging = false
     @State private var judged = 0
@@ -41,6 +43,15 @@ struct ReviewView: View {
     /// The in-flight read of everything on this screen, so a pick can replace it rather than
     /// race it.
     @State private var loadTask: Task<Void, Never>?
+    /// Every candidate per person, kept from the same pass that counted them, so opening the
+    /// deck can order its cards without going back to the database.
+    @State private var candidatesByPerson: [String: [Candidate]] = [:]
+    /// The unsure people the deck would actually deal, in the order it would deal them —
+    /// `DeckOrder`'s own answer, read in the same pass that counts the rows. The footer counts
+    /// this rather than `unsure`, so the number on the button is the number of cards behind it.
+    @State private var deckQueue: [String] = []
+    /// The people the deck is asking about, in deck order. Non-nil while it is up.
+    @State private var deckIds: [String]?
     @State private var errorMessage: String?
 
     /// A lone pending candidate at or above this score is settled enough to leave alone — the
@@ -100,6 +111,34 @@ struct ReviewView: View {
                 load()
             }
         }
+        .overlay { deck }
+        // The wizard's bottom bar has a Cancel button carrying `.cancelAction`, and a key
+        // equivalent is offered Escape before the deck's own key handling ever sees it. This is
+        // how the bar knows to hand the key over for as long as the deck owns the screen.
+        // `initial: true` so the flag is derived rather than remembered: it re-syncs whenever
+        // this view appears, not only when the deck opens or closes. Without it a refactor that
+        // kept ReviewView's identity across a disappear/appear pair would leave the flag false
+        // with a deck on screen — the original bug back, and silent.
+        .onChange(of: deckIds != nil, initial: true) { _, isOpen in state.deckIsOpen = isOpen }
+    }
+
+    /// The deck over the whole step. macOS has no `fullScreenCover`, and a sheet would be the
+    /// wrong shape anyway: the deck *is* the screen while it is up, and the rows behind it are
+    /// what it is rewriting.
+    @ViewBuilder
+    private var deck: some View {
+        if let deckIds {
+            ZStack {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .ignoresSafeArea()
+                CardDeck(personIds: deckIds) {
+                    self.deckIds = nil
+                    load()
+                }
+            }
+            .transition(.opacity)
+        }
     }
 
     // MARK: - Footer
@@ -125,6 +164,17 @@ struct ReviewView: View {
                 .transition(.opacity)
             }
 
+            // The whole pile of doubtful people in one pass, a card at a time, instead of one
+            // sheet opening per person (§6). The row button stays for the one-off case.
+            if !deckQueue.isEmpty {
+                Button {
+                    openDeck()
+                } label: {
+                    Label("Review \(deckQueue.count) unsure", systemImage: "rectangle.stack")
+                }
+                .help("Go through them one card at a time")
+            }
+
             // A re-run in flight is about to rewrite one of these rows; moving on mid-write
             // would extract from results the user never saw.
             PrimaryButton("Continue") { state.next() }
@@ -137,6 +187,16 @@ struct ReviewView: View {
         .padding(.vertical, 16)
         .animation(.snappy, value: judging)
         .animation(.snappy, value: unsure.count)
+        .animation(.snappy, value: deckQueue.count)
+    }
+
+    /// Opens the deck over the people the scorer could not settle, hardest question first.
+    ///
+    /// The list is the one the footer counted, so what the button says and what the deck deals
+    /// cannot drift apart. The guard is for the gap between that read and this click.
+    private func openDeck() {
+        guard !deckQueue.isEmpty else { return }
+        withAnimation(.snappy) { deckIds = deckQueue }
     }
 
     /// The judge's control, which is two different things depending on who would answer.
@@ -312,8 +372,13 @@ struct ReviewView: View {
         var people: [Person] = []
         var best: [String: Candidate] = [:]
         var candidateCounts: [String: Int] = [:]
+        /// Kept as well as counted, so the deck can be ordered without a second pass over the
+        /// same rows: these are already in hand by the time the count is taken.
+        var candidatesByPerson: [String: [Candidate]] = [:]
         var selfLinked: Set<String> = []
         var unsure: [String] = []
+        /// `unsure` put through `DeckOrder`: who the deck would deal, in its order.
+        var deckQueue: [String] = []
         var signals: [String: LocalSignals] = [:]
         var judgements: [String: Judgement] = [:]
         var failure: String?
@@ -330,6 +395,7 @@ struct ReviewView: View {
                 for person in people {
                     let candidates = try store.candidates(personId: person.id)
                     candidateCounts[person.id] = candidates.count
+                    candidatesByPerson[person.id] = candidates
 
                     if let best = best[person.id],
                        try store.evidence(candidateId: best.id).contains(where: { $0.kind == .selfLink }) {
@@ -345,6 +411,14 @@ struct ReviewView: View {
                         unsure.append(person.id)
                     }
                 }
+
+                // The deck is stricter than the judge: `DeckOrder` also drops anybody the scorer
+                // auto-matched, because a yes to some other candidate would quietly reject the
+                // pick it already made. Asked here rather than copied, so the count on the button
+                // is whatever the deck itself says — a button labelled with people it will never
+                // deal is a button that does nothing when it is clicked.
+                let doubtful = Set(unsure)
+                deckQueue = DeckOrder.order(people.filter { doubtful.contains($0.id) }, candidates: candidatesByPerson)
             } catch {
                 failure = error.localizedDescription
             }
@@ -368,8 +442,10 @@ struct ReviewView: View {
         people = snapshot.people
         best = snapshot.best
         candidateCounts = snapshot.candidateCounts
+        candidatesByPerson = snapshot.candidatesByPerson
         selfLinked = snapshot.selfLinked
         unsure = snapshot.unsure
+        deckQueue = snapshot.deckQueue
         signals = snapshot.signals
         // A verdict that landed while this load was in flight is newer than the row it read.
         judgements = snapshot.judgements.merging(judgements) { _, newer in newer }
@@ -411,6 +487,9 @@ struct ReviewView: View {
     }
 
     private func cancelWork() {
+        // Leaving the step with the deck up would otherwise leave the bottom bar's Cancel
+        // without its Escape for the rest of the run.
+        state.deckIsOpen = false
         loadTask?.cancel()
         loadTask = nil
         for task in rerunTasks.values { task.cancel() }
