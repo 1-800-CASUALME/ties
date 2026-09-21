@@ -18,6 +18,8 @@ struct SettingsView: View {
                 .tabItem { Label("Sources", systemImage: "tray.full") }
             LookupSettingsView()
                 .tabItem { Label("Lookup", systemImage: "antenna.radiowaves.left.and.right") }
+            AgentsSettingsView()
+                .tabItem { Label("Agents", systemImage: "terminal") }
         }
         .frame(width: 600, height: 480)
     }
