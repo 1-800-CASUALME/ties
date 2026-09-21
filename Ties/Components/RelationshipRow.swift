@@ -13,11 +13,6 @@ struct RelationshipRow: View {
     /// The interaction counts each of the five segments stands for (§4.5). A count lights its
     /// own segment and every one below it.
     private static let steps = [0, 1, 5, 20, 100]
-    private static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return formatter
-    }()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -36,10 +31,11 @@ struct RelationshipRow: View {
         .foregroundStyle(.secondary)
     }
 
-    /// "Talked 3 weeks ago", or what to say when the stores have nothing.
+    /// "Talked 3 weeks ago", or what to say when the stores have nothing. The words come from
+    /// `RelativeStamp`, which the compact rows use whole, so the two never word it differently.
     private var lastContact: String {
         guard let date = signals.lastContact else { return "No messages yet" }
-        return "Talked " + Self.relative.localizedString(for: date, relativeTo: .now)
+        return "Talked " + RelativeStamp.words(for: date)
     }
 
     private var strengthBar: some View {

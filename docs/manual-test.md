@@ -115,6 +115,91 @@ Use 5–10 real contacts for this section.
 - [ ] Selecting a person shows the detail pane; the avatar animates between the row and the header.
 - [ ] The sidebar filters (All, Researched, Unsure, Manual) each show the right people.
 
+## Dashboard
+
+The toolbar's density control and the three things it switches between. None of this can be
+checked by a test, so walk the whole section on a real database with at least twenty researched
+people, one person with no profile yet, one with no phone and no email, and one with two numbers.
+
+**The density control**
+
+- [ ] Three segments in the toolbar — list, grid, portrait — switch the middle of the window
+      between Compact, Gallery and Discover.
+- [ ] Hovering each segment shows its name; VoiceOver reads the same three names, and the control
+      itself reads as "How people are shown" with the chosen one as its value.
+- [ ] The chosen density survives quitting and relaunching.
+- [ ] The search field stays in the toolbar in all three, and typing narrows all three to the same
+      people. Digits (for example `0501`) narrow by phone number in all three.
+- [ ] A smart list or a sidebar filter chosen in one density shows the same people in the other
+      two.
+
+**Gallery**
+
+- [ ] Each card shows the avatar, the name, occupation · company, two lines of summary, company
+      and can-help-with chips, and the sites the research read — and nothing that isn't already on
+      the detail view.
+- [ ] The summary ends in a fade, not an ellipsis. At a large accessibility text size (System
+      Settings › Accessibility › Display › Text size) the fade still falls after a line rather
+      than through one, and the card still holds its chips.
+- [ ] A person with no profile yet draws a card with their name and whatever Contacts knows,
+      rather than an empty box.
+- [ ] A fact the sources do not support keeps the dotted underline on its chip, with the reason in
+      the tooltip.
+- [ ] The confidence pill appears only on people whose match is unsure, not on every card.
+- [ ] A person researched in the last day shows a `sparkle` beside their name, faded in once.
+- [ ] Hovering a card lifts it two points, deepens its shadow and fades in the four action
+      buttons. Clicking one of those buttons acts on that person; clicking the name or the
+      whitespace selects them and shows them in the detail pane.
+- [ ] The window drags wider than 1000 × 640 — it is no longer pinned to its content — and the
+      grid gains columns as it goes: about three at 1000pt of grid width, about five at 1800pt.
+      Full screen shows more people, not wider whitespace.
+
+**Discover**
+
+- [ ] With nothing typed, the feed leads with the people you haven't talked to in months, then
+      whoever was researched today, then whoever's match is still unsure.
+- [ ] Typing a plain name shows that person, rather than "Research someone and they show up here".
+      Try three different names, including someone researched, recently messaged and settled.
+- [ ] Asking a question and pressing Return reorders the feed so the answers come first.
+- [ ] Scrolling snaps card to card rather than drifting between them.
+- [ ] Each card carries the whole summary, every chip, the sources as rows with their site names,
+      and the four actions at pointer size.
+- [ ] With everyone filtered out, the empty state reads "Research someone and they show up here."
+
+**Actions on a card and on a row**
+
+- [ ] Compact rows show a right-aligned "3 weeks ago" stamp, worded exactly as the detail view's
+      Relationship line words it.
+- [ ] Hovering a compact row swaps the stamp for the four buttons; clicking one acts on that
+      person, and clicking the name still selects the row.
+- [ ] **WhatsApp** opens `wa.me` for that person's number — in the WhatsApp app if it is
+      installed, in the browser if it isn't.
+- [ ] A person with no phone and no email has all four buttons greyed out, never missing, and each
+      tooltip names what is absent ("No phone number saved for …", "No email address saved for …",
+      "No international number saved for …").
+- [ ] A person whose number has no country code has Call and Message enabled and WhatsApp greyed
+      out.
+- [ ] Control-clicking an action on a person with two numbers lists both, labelled the way the
+      detail view labels them, and picking the second one uses the second one.
+
+**Presentation mode**
+
+- [ ] ⌃⌘F hides the sidebar, the people list, the search field and the toolbar, leaving the feed
+      alone on the window.
+- [ ] ⌃⌘F again, and Escape, both leave it — and the toolbar, the density control and the search
+      field are all back afterwards.
+- [ ] It sits in the View menu next to Enter Full Screen, and is greyed out before setup has been
+      finished.
+
+**Reduce Motion** (System Settings › Accessibility › Display › Reduce motion, on)
+
+- [ ] Hovering a gallery card no longer lifts it; the action buttons still appear, without
+      animating.
+- [ ] Hovering a compact row swaps the stamp for the buttons outright rather than cross-fading.
+- [ ] Filtering, asking and switching density redraw without cards sliding, and the sparkle
+      appears without fading in.
+- [ ] The feed still scrolls and still snaps — that is the system's own scrolling, and it stays.
+
 ## Person detail
 
 - [ ] **Call** opens FaceTime and **Message** opens Messages with the right number.

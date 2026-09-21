@@ -155,24 +155,10 @@ struct PersonDetailView: View {
         var seen: [String] = []
         for page in sources {
             guard let host = URL(string: page.url)?.host() else { continue }
-            let name = Self.siteName(host)
+            let name = SiteName.of(host)
             if !name.isEmpty, !seen.contains(name) { seen.append(name) }
         }
         return seen.prefix(4).joined(separator: ", ")
-    }
-
-    /// `www.linkedin.com` → `LinkedIn`: the second-level label, capitalized, with the handful of
-    /// brands whose own spelling isn't a plain capitalization written out.
-    private static func siteName(_ host: String) -> String {
-        let labels = host.split(separator: ".").map(String.init)
-        guard labels.count >= 2 else { return host.capitalized }
-        let name = labels[labels.count - 2]
-        switch name {
-        case "linkedin": return "LinkedIn"
-        case "github": return "GitHub"
-        case "youtube": return "YouTube"
-        default: return name.capitalized
-        }
     }
 
     // MARK: - Actions
@@ -660,8 +646,9 @@ struct PersonDetailView: View {
 }
 
 /// Lays subviews out left to right and wraps to a new line when the next one won't fit — what a
-/// row of variable-width tags needs, and what no stock SwiftUI container does.
-private struct FlowLayout: Layout {
+/// row of variable-width tags needs, and what no stock SwiftUI container does. Shared with
+/// `SkillChips`, which wraps the same kind of tags into a card's width.
+struct FlowLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

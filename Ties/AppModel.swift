@@ -81,6 +81,8 @@ final class AppModel {
     /// so pressing the same command twice in a row lands twice.
     var newPersonRequest = 0
     var refreshRequest = 0
+    /// ⌃⌘F: the window answers it by going into presentation mode, and by coming back out of it.
+    var presentationRequest = 0
 
     /// Where the setup wizard should open when it is shown again. `nil` starts it from the
     /// beginning, which is what a first run (or a wiped database) wants; Settings' "Add more

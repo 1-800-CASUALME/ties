@@ -8,16 +8,34 @@ import TiesCore
 /// Return, or opening with `?`, turns the same text into a "who do I know that can help with
 /// this" question and replaces the list with ranked answers. Clearing the field (or pressing
 /// Escape, which clears it) puts the contact list back.
+///
+/// The density lives here rather than a column further out, for the same reason: the list, the
+/// gallery and the feed are three ways of drawing one set of people, and the field that narrows
+/// them — and the question that ranks them — has to be the same one whichever is on screen (§2).
 struct PeopleListView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let people: [Person]
     let profiles: [String: Profile]
     let best: [String: Candidate]
+    /// Everyone's numbers and addresses, read once by the window: what the four actions on a
+    /// card and on a row act on.
+    let channels: [String: [Channel]]
+    /// What this Mac knows about each person, which is where the last-contact stamps come from.
+    let signals: [String: LocalSignals]
+    /// The Reconnect order the window already worked out, which the feed opens with.
+    let reconnect: [Person]
+    let density: Density
     @Binding var selectedId: String?
     let onAdd: () -> Void
 
     @State private var query = ""
+    /// The people the gallery and the feed draw. `ContactListView` narrows the compact list
+    /// itself, because it owns the query; the other two densities are handed their people, so
+    /// the same narrowing happens here for them — through the same store call, so a phone
+    /// number typed into the field finds the same person whichever density is on screen.
+    @State private var narrowed: [Person] = []
     /// Set by Return, cleared by editing or clearing the field. Together with a leading `?` it
     /// is what puts the column into ask mode.
     @State private var submitted = false
@@ -49,16 +67,33 @@ struct PeopleListView: View {
 
     var body: some View {
         Group {
-            switch mode {
-            case .filter: filterList
-            case .ask: askList
+            switch density {
+            case .compact:
+                switch mode {
+                case .filter: filterList
+                case .ask: askList
+                }
+            case .gallery:
+                // An answer is a ranking, with a reason per person and a bar saying how far
+                // ahead the top one is — none of which a grid of cards has anywhere to put. So
+                // asking looks the same in both list densities, and the gallery comes back when
+                // the field is cleared.
+                switch mode {
+                case .filter: gallery
+                case .ask: askList
+                }
+            case .discover:
+                feed
             }
         }
-        .animation(.snappy, value: results)
-        .navigationSplitViewColumnWidth(min: 280, ideal: 340)
+        // An answer arriving used to move one list; it now moves the gallery and the feed as
+        // well, so it honours Reduce Motion like everything else the dashboard animates (§6).
+        .animation(reduceMotion ? nil : .snappy, value: results)
         .searchable(text: $query, placement: .toolbar, prompt: "Search or ask…")
         .onSubmit(of: .search) { runAsk(debounced: false) }
         .onChange(of: query) { _, text in queryChanged(text) }
+        .onChange(of: people.map(\.id), initial: true) { narrow() }
+        .onChange(of: density) { narrow() }
         .safeAreaInset(edge: .top) { expansionChips }
         .safeAreaInset(edge: .bottom) { bottomBar }
     }
@@ -124,10 +159,65 @@ struct PeopleListView: View {
             activeId: $selectedId,
             subtitle: subtitle
         ) { person in
-            if let candidate = best[person.id] {
-                ConfidencePill(score: candidate.score, status: candidate.status)
-            }
+            RowTrailing(
+                person: person,
+                channels: channels[person.id] ?? [],
+                candidate: best[person.id],
+                lastContact: signals[person.id]?.lastContact
+            )
         }
+    }
+
+    private var gallery: some View {
+        GalleryView(
+            people: narrowed,
+            profiles: profiles,
+            best: best,
+            channels: channels,
+            signals: signals,
+            selectedId: $selectedId
+        )
+    }
+
+    private var feed: some View {
+        FeedView(
+            people: narrowed,
+            profiles: profiles,
+            best: best,
+            channels: channels,
+            signals: signals,
+            reconnect: reconnect,
+            askResults: results.map(\.personId),
+            narrowedByQuery: filtering,
+            selectedId: $selectedId
+        )
+    }
+
+    /// Whether the field holds plain filter text. It is what makes `narrowed` a narrowing rather
+    /// than a copy of everyone, and what tells the feed that having matched the field is itself a
+    /// reason to show someone — otherwise a typed name empties a feed whose four bands the person
+    /// happens not to be in.
+    private var filtering: Bool {
+        mode == .filter && !query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// Works out the people the gallery and the feed show: everyone when the field is empty,
+    /// otherwise the store's own matches — it is the only thing that can match phone digits —
+    /// narrowed to `people` and kept in the order they were given in. The same one query per
+    /// keystroke `ContactListView` makes, and only when a density that needs it is on screen.
+    ///
+    /// A question (a leading `?`, or Return) is not a filter: the feed ranks by the answer
+    /// instead, and narrowing to the words of the question first would throw most of it away.
+    private func narrow() {
+        guard density != .compact else { return }
+        guard filtering else {
+            narrowed = people
+            return
+        }
+        let text = query.trimmingCharacters(in: .whitespaces)
+        let matches = (try? model.store.people(matchingNameOrDigits: text)) ?? []
+        let ids = Set(matches.map(\.id))
+        narrowed = people.filter { ids.contains($0.id) }
     }
 
     /// What the research thinks this person does, falling back to whatever Contacts said.
@@ -228,6 +318,7 @@ struct PeopleListView: View {
 
     private func queryChanged(_ text: String) {
         if text.hasPrefix("?") {
+            narrow()
             runAsk(debounced: true)
             return
         }
@@ -241,6 +332,7 @@ struct PeopleListView: View {
         expansion = []
         expandedQuery = nil
         errorMessage = nil
+        narrow()
     }
 
     /// Answers the current query. Typing past a `?` waits out a pause first — every keystroke
@@ -271,6 +363,9 @@ struct PeopleListView: View {
         submitted = true
         searching = true
         errorMessage = nil
+        // Return turns a filter into a question without the text changing, so the feed's people
+        // have to widen back out to everyone before the answer reorders them.
+        narrow()
         let search = model.search
         // Return on text that has already been expanded — which is what pressing it after
         // typing past a `?` does — searches again rather than paying for the same expansion a
@@ -338,5 +433,43 @@ struct PeopleListView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+}
+
+/// The right-hand end of a compact row: how sure the match was, when you last talked, and — with
+/// the pointer on the row — the same four actions the cards carry (§3).
+///
+/// The actions take the stamp's place rather than sitting next to it, because the compact column
+/// is a list of names and there is only so much room on the right of one. Both sit in the same
+/// stack, so the row doesn't reflow as the pointer crosses it; they cross-fade, and with Reduce
+/// Motion on they simply swap.
+private struct RowTrailing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let person: Person
+    let channels: [Channel]
+    let candidate: Candidate?
+    let lastContact: Date?
+
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 8) {
+                if let candidate {
+                    ConfidencePill(score: candidate.score, status: candidate.status)
+                }
+                RelativeStamp(date: lastContact)
+            }
+            .opacity(hovering ? 0 : 1)
+
+            CardActions(person: person, channels: channels)
+                .controlSize(.small)
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+        }
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
     }
 }
