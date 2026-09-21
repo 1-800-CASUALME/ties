@@ -115,7 +115,11 @@ struct ReviewView: View {
         // The wizard's bottom bar has a Cancel button carrying `.cancelAction`, and a key
         // equivalent is offered Escape before the deck's own key handling ever sees it. This is
         // how the bar knows to hand the key over for as long as the deck owns the screen.
-        .onChange(of: deckIds != nil) { _, isOpen in state.deckIsOpen = isOpen }
+        // `initial: true` so the flag is derived rather than remembered: it re-syncs whenever
+        // this view appears, not only when the deck opens or closes. Without it a refactor that
+        // kept ReviewView's identity across a disappear/appear pair would leave the flag false
+        // with a deck on screen — the original bug back, and silent.
+        .onChange(of: deckIds != nil, initial: true) { _, isOpen in state.deckIsOpen = isOpen }
     }
 
     /// The deck over the whole step. macOS has no `fullScreenCover`, and a sheet would be the
