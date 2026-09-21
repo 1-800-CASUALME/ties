@@ -26,7 +26,7 @@ struct AgentsSettingsView: View {
     @State private var entries: [AgentAuditEntry] = []
     /// The size and modification date the trail had when it was last read, so a beat that finds
     /// them unchanged costs one `stat` instead of a whole file.
-    @State private var lastSeen: TrailStamp?
+    @State private var lastSeen: AgentTrailStamp?
     /// `Bundle.url(forAuxiliaryExecutable:)` goes to the filesystem, so it is resolved once on
     /// appear rather than on every pass through `body`.
     @State private var serverURL: URL?
@@ -125,7 +125,7 @@ struct AgentsSettingsView: View {
             }
 
             Section {
-                if rows.isEmpty {
+                if entries.isEmpty {
                     Text("Nothing answered yet. A call Ties refused — agents off, a token it no longer accepts, a tool past the scope — leaves no line, so an empty list means nothing has been answered, not that nothing has asked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -140,8 +140,9 @@ struct AgentsSettingsView: View {
                 HStack {
                     Spacer()
                     Button("Clear", role: .destructive, action: clear)
-                        .disabled(rows.isEmpty)
+                        .disabled(entries.isEmpty)
                 }
+                warning(.trail)
             } header: {
                 Text("What agents have asked")
             } footer: {
@@ -186,15 +187,28 @@ struct AgentsSettingsView: View {
 
     // MARK: - Writing it down
 
-    /// Which control a failed write belongs to, so the warning appears beside the thing that did
-    /// not take rather than as a caption two sections below it.
+    /// Which control a failure belongs to, so the warning appears beside the thing that did not
+    /// take rather than as a caption two sections below it. Clear is in here for the same reason
+    /// the four settings controls are: it is the last thing on this pane that can fail, and a
+    /// failed Clear reported anywhere else reads like a Clear that worked.
     private enum AgentControl {
-        case theSwitch, scope, notes, token
+        case theSwitch, scope, notes, token, trail
     }
 
+    /// Something that did not happen, and the control it did not happen to. The whole sentence
+    /// is carried rather than assembled at the far end, because the four controls above fail by
+    /// not saving `agent.json` and Clear fails by not removing a different file — one lead
+    /// sentence for both would have to be vague enough to be true of either, and a warning that
+    /// names the wrong file is barely better than no warning.
     private struct SaveFailure: Equatable {
         let control: AgentControl
-        let reason: String
+        let text: String
+    }
+
+    /// The one sentence for a settings write that did not land, so the four controls that share
+    /// that failure share its wording too.
+    private static func couldNotSave(_ reason: String) -> String {
+        "This didn't take. Ties couldn't save agent.json, so agents still work exactly as they did. \(reason)"
     }
 
     /// Sets one field, writes the file, and puts the field back when the write fails.
@@ -211,20 +225,20 @@ struct AgentsSettingsView: View {
         if let reason = model.saveAgentSettings() {
             model.agentSettings[keyPath: field] = previous
             message = nil
-            withAnimation(.snappy) { failure = SaveFailure(control: control, reason: reason) }
+            withAnimation(.snappy) { failure = SaveFailure(control: control, text: Self.couldNotSave(reason)) }
         } else {
             withAnimation(.snappy) { failure = nil }
         }
     }
 
-    /// What a control says when its write failed: that nothing changed, and why — beside the
-    /// control, in a warning treatment, because the only thing worse than a privacy setting that
-    /// will not save is one that will not save quietly.
+    /// What a control says when the thing it does did not happen: that nothing changed, and why
+    /// — beside the control, in a warning treatment, because the only thing worse than a privacy
+    /// setting that will not save is one that will not save quietly.
     @ViewBuilder
     private func warning(_ control: AgentControl) -> some View {
         if let failure, failure.control == control {
             Label {
-                Text("This didn't take. Ties couldn't save agent.json, so agents still work exactly as they did. \(failure.reason)")
+                Text(failure.text)
             } icon: {
                 Image(systemName: "exclamationmark.triangle")
             }
@@ -277,7 +291,7 @@ struct AgentsSettingsView: View {
     private func pinToken() -> Bool {
         if let reason = model.saveAgentSettings() {
             message = nil
-            withAnimation(.snappy) { failure = SaveFailure(control: .token, reason: reason) }
+            withAnimation(.snappy) { failure = SaveFailure(control: .token, text: Self.couldNotSave(reason)) }
             return false
         }
         withAnimation(.snappy) { failure = nil }
@@ -291,9 +305,18 @@ struct AgentsSettingsView: View {
     }
 
     private func copyConfig() {
+        // The button is disabled without a server, so the only way through here is a block that
+        // would not serialize — and a copy that did not happen has to say so beside the button
+        // rather than as a line that reads like the copy went fine.
         guard let serverURL,
               let json = AgentClientConfig.json(executable: serverURL, token: model.agentSettings.token) else {
-            message = "There is no server in this copy of Ties to point an agent at yet."
+            message = nil
+            withAnimation(.snappy) {
+                failure = SaveFailure(
+                    control: .token,
+                    text: "Nothing was copied. Ties couldn't build the config block for this token."
+                )
+            }
             return
         }
         guard pinToken() else { return }
@@ -308,7 +331,7 @@ struct AgentsSettingsView: View {
     private func revoke() {
         if let reason = model.revokeAgentToken() {
             message = nil
-            withAnimation(.snappy) { failure = SaveFailure(control: .token, reason: reason) }
+            withAnimation(.snappy) { failure = SaveFailure(control: .token, text: Self.couldNotSave(reason)) }
         } else {
             withAnimation(.snappy) { failure = nil }
             message = "New token. Copy the config again wherever you pasted the old one."
@@ -336,6 +359,9 @@ struct AgentsSettingsView: View {
         let entry: AgentAuditEntry
     }
 
+    /// Built once per pass through `body`, which is why the two emptiness questions above are
+    /// put to `entries` instead: asking `rows` would rebuild the dictionary and every key to
+    /// learn something the entries already know.
     private var rows: [TrailRow] {
         var seen: [String: Int] = [:]
         return entries.map { entry in
@@ -346,12 +372,6 @@ struct AgentsSettingsView: View {
         }
     }
 
-    /// What the trail file looked like when it was last read.
-    private struct TrailStamp: Equatable {
-        let size: Int
-        let modified: Date?
-    }
-
     /// Follows the trail for as long as this view is alive — which is longer than it is on
     /// screen, because a `TabView` keeps the tabs the user has already visited, so this goes on
     /// beating behind the Lookup tab.
@@ -359,8 +379,11 @@ struct AgentsSettingsView: View {
     /// That is affordable only because a beat is a `stat`. `AgentAudit.recent` reads the whole
     /// append-only file and keeps the last hundred lines, so the read costs as much as the trail
     /// is long — and doing that every five seconds forever, for a tab nobody is looking at, is
-    /// the kind of thing that turns up later as a mystery. The file only ever grows, so its size
-    /// and modification date are enough to know there is nothing to re-read.
+    /// the kind of thing that turns up later as a mystery. The file is only ever appended to or
+    /// removed, so `AgentTrailStamp` — its size, its modification time, or nothing at all when
+    /// it is gone — is enough to know both that there is nothing to re-read and that a Clear
+    /// happened in another window. That stamp has to be a live one, and `AgentTrailStamp` says
+    /// at length why the obvious way to take it is not.
     private func followTheTrail() async {
         while !Task.isCancelled {
             await reloadIfChanged()
@@ -374,7 +397,7 @@ struct AgentsSettingsView: View {
 
     private func reloadIfChanged() async {
         let audit = model.agentAudit
-        let stamp = Self.stamp(of: audit.url)
+        let stamp = AgentTrailStamp.current(for: audit.url)
         guard stamp != lastSeen else { return }
         lastSeen = stamp
         // Off the main actor: the file is as long as the user's agents have been busy, and
@@ -384,22 +407,22 @@ struct AgentsSettingsView: View {
         withAnimation(.snappy) { entries = loaded }
     }
 
-    /// The trail's size and modification date, or `nil` when there is no file — which is what a
-    /// trail that has never been written and one that was just cleared both look like.
-    private static func stamp(of url: URL) -> TrailStamp? {
-        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else {
-            return nil
-        }
-        return TrailStamp(size: values.fileSize ?? 0, modified: values.contentModificationDate)
-    }
-
     private func clear() {
         do {
             try model.agentAudit.clear()
             lastSeen = nil
-            withAnimation(.snappy) { entries = [] }
+            withAnimation(.snappy) {
+                entries = []
+                failure = nil
+            }
         } catch {
-            message = error.localizedDescription
+            message = nil
+            withAnimation(.snappy) {
+                failure = SaveFailure(
+                    control: .trail,
+                    text: "This didn't take. Ties couldn't remove the trail file, so every line below is still on disk. \(error.localizedDescription)"
+                )
+            }
         }
     }
 }

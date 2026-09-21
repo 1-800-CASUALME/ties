@@ -108,3 +108,54 @@ private func entry(_ tool: String, query: String = "", count: Int = 0, client: S
     // And nothing of the settings landed: the file the server reads is still not there.
     #expect(AgentSettings.load(from: blocked) == nil)
 }
+
+// MARK: - Following a trail another process is writing
+
+/// The stamp the settings pane beats on has to be *live*, and the obvious way to write it is not.
+///
+/// The pane holds one `AgentAudit`, made once at launch, and stats `audit.url` every five
+/// seconds — the same `URL` value every beat. `URL.resourceValues(forKeys:)` caches what it reads
+/// on that URL's backing storage, so an implementation built on it answers with the first size
+/// and date it ever saw for as long as the app runs: the trail is read once and then looks frozen
+/// with the window open and an agent working. This test is that shape on purpose — a long-lived
+/// value holding the URL, appends through it, a stamp between each — so an implementation that
+/// caches fails it. One that builds a fresh `URL` per call would pass it while the pane still
+/// froze, which is why the URL here is never rebuilt.
+@Test func aTrailThatGrowsLooksDifferentEveryTimeItIsStamped() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // Held once, the way `AppModel` holds it, and never rebuilt.
+    let audit = AgentAudit(url: AgentAudit.defaultURL(beside: directory.appendingPathComponent("ties.sqlite")))
+
+    #expect(AgentTrailStamp.current(for: audit.url) == nil, "a trail with no file yet has no stamp")
+
+    var stamps: [AgentTrailStamp] = []
+    for beat in 0 ..< 3 {
+        try audit.append(entry("find_people", query: "beat \(beat)", count: beat))
+        stamps.append(try #require(AgentTrailStamp.current(for: audit.url)))
+    }
+    #expect(stamps[1] != stamps[0], "the second line was invisible: the stamp is cached, not live")
+    #expect(stamps[2] != stamps[1], "the third line was invisible: the stamp is cached, not live")
+    #expect(try audit.recent().count == 3, "and the lines really were on disk to be seen")
+}
+
+/// The other half of the same guard. A trail that is cleared — from this pane, from a second
+/// window, or by `deleteEverything()` — stamps as nothing again, so an open pane finds out
+/// instead of going on showing lines from a file that no longer exists.
+@Test func aClearedTrailStampsAsNothingAgain() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let audit = AgentAudit(url: AgentAudit.defaultURL(beside: directory.appendingPathComponent("ties.sqlite")))
+
+    try audit.append(entry("find_people", query: "who knows Stripe onboarding", count: 3))
+    #expect(AgentTrailStamp.current(for: audit.url) != nil)
+
+    try audit.clear()
+    #expect(AgentTrailStamp.current(for: audit.url) == nil, "the cleared trail still stamps as a file")
+
+    // And a trail that comes back is seen coming back.
+    try audit.append(entry("list_groups", count: 2))
+    #expect(AgentTrailStamp.current(for: audit.url) != nil)
+}

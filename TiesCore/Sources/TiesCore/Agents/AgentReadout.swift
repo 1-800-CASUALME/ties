@@ -97,3 +97,40 @@ public enum AgentClientConfig {
         return String(data: data, encoding: .utf8)
     }
 }
+
+/// What the trail file looks like on disk at this instant: how long it is, and when it last
+/// changed.
+///
+/// Settings › Agents follows a file another process appends to, on a five-second beat, and
+/// re-reading a hundred lines every beat to find nothing new is work nobody asked for. Two
+/// stamps compared are what buy that: the read happens on the beats where the trail actually
+/// moved, and the rest cost one syscall.
+///
+/// **Why `stat(2)` and not `URL.resourceValues(forKeys:)`.** `resourceValues` caches what it
+/// reads on the `URL`'s backing storage, and the URL the pane stats is the one `AgentAudit` was
+/// built with at launch — every copy of that struct shares the cache. The second call therefore
+/// hands back the first call's size and date, forever: the pane would read the trail once and
+/// then look frozen for as long as the window stayed open, which is exactly the falsehood this
+/// pane exists not to tell. `stat(2)` has nothing between it and the filesystem, so every call
+/// is a fresh answer, and it carries the modification time to the nanosecond, so two appends
+/// inside one second are still two different stamps.
+///
+/// Size alone would very nearly do — `AgentAudit.append` only ever opens `O_APPEND` and
+/// `clear()` unlinks, so no write can leave the length where it was — and the modification time
+/// is here for the case that is not a write at all: a file replaced under the pane.
+public struct AgentTrailStamp: Equatable, Sendable {
+    /// The file's length in bytes.
+    public let size: Int
+    /// When it last changed, to whatever precision the filesystem keeps.
+    public let modified: Date
+
+    /// The file as it is right now, or `nil` when there is no file — which is both a trail
+    /// nothing has written yet and one that was just cleared, and a reader wants to hear about
+    /// the second of those as much as about a new line.
+    public static func current(for url: URL) -> AgentTrailStamp? {
+        var info = stat()
+        guard url.path.withCString({ stat($0, &info) }) == 0 else { return nil }
+        let changed = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
+        return AgentTrailStamp(size: Int(info.st_size), modified: Date(timeIntervalSince1970: changed))
+    }
+}
