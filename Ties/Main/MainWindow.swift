@@ -38,6 +38,7 @@ enum Density: String, CaseIterable {
 /// back into `load()` rather than editing these copies, so one read is the whole truth on screen.
 struct MainWindow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Held as the raw string the way `UserDefaults` holds it: a value written by an older or
     /// newer build falls back to the list rather than failing to decode.
@@ -99,6 +100,10 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 900, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom) { embedderBanner }
+        // A banner that pushes the window's contents up is movement, so with Reduce Motion on
+        // it is a plain cross-fade instead of a spring.
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: model.embedderDegraded)
         .toolbar {
             ToolbarItem {
                 densityPicker
@@ -127,6 +132,31 @@ struct MainWindow: View {
             }
         }
         .overlay { reviewAllDeck }
+    }
+
+    // MARK: - When the embeddings aren't there
+
+    /// One line along the bottom of the window when the on-device model couldn't be loaded and
+    /// `AppModel.warmEmbedder` fell back to the hash embedder.
+    ///
+    /// Said once, quietly, and not said at all on the Macs where it doesn't apply: search still
+    /// works, so this is a change in what it can do rather than a failure to report. It goes out
+    /// of the way in presentation mode along with the rest of the chrome.
+    @ViewBuilder
+    private var embedderBanner: some View {
+        if model.embedderDegraded, !presenting {
+            Label(
+                "On-device embeddings aren't available on this Mac, so search is keyword-only for now.",
+                systemImage: "magnifyingglass"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.bar)
+            .transition(.opacity)
+        }
     }
 
     // MARK: - Density and presentation

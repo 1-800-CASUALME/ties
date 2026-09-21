@@ -363,7 +363,7 @@ private struct ResearchSettingsView: View {
                 }
                 .help("Parallel web searches")
             } footer: {
-                Text("DuckDuckGo needs no key and is used whenever the chosen engine has none; it runs in hidden web views, and more of them means more people researched at once. Quick runs one or two searches, fifteen username sites and three pages for each person; thorough runs four searches, forty sites and every page. All three take effect on the next research run.")
+                Text("DuckDuckGo needs no key and is used whenever the chosen engine has none; it runs in hidden web views, and more of them means more people researched at once. Quick runs one or two searches and three pages for each person and no username sites at all; thorough runs four searches, forty sites and every page. All three take effect on the next research run.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

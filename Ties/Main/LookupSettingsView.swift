@@ -20,6 +20,10 @@ struct LookupSettingsView: View {
     @State private var testing = false
     @State private var testResult: LookupResult?
     @State private var testMessage: String?
+    /// A service the user chose that this build's catalogue no longer lists, and the question
+    /// asked before its endpoint lands on top of one already typed into Custom.
+    @State private var retiredId: String?
+    @State private var confirmingAdoption = false
 
     private var spec: LookupSpec? { selectedId.flatMap(LookupCatalog.spec) }
 
@@ -35,6 +39,9 @@ struct LookupSettingsView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 2)
+                if let retiredId {
+                    retiredNotice(retiredId)
+                }
             } footer: {
                 Text(spec?.coverage ?? "Nothing is asked of anyone until you choose a service here. Your contacts' numbers stay on this Mac while this is empty.")
                     .font(.caption)
@@ -56,7 +63,7 @@ struct LookupSettingsView: View {
                 }
 
                 if spec.usesCustomEndpoint {
-                    customEndpointSection(spec)
+                    customEndpointSection
                 }
 
                 Section {
@@ -83,23 +90,67 @@ struct LookupSettingsView: View {
             selectedId = LookupSettings.selectedId()
             config = LookupSettings.config(for: selectedId ?? LookupCatalog.customId)
             budget = LookupSettings.budget()
+            retiredId = LookupSettings.retiredId().flatMap { LookupSettings.hasSavedSomething(for: $0) ? $0 : nil }
         }
+        .confirmationDialog(
+            "Custom already has an endpoint saved.",
+            isPresented: $confirmingAdoption,
+            titleVisibility: .visible
+        ) {
+            Button("Replace it", role: .destructive) { adoptRetired() }
+            Button("Keep what's there", role: .cancel) {}
+        } message: {
+            Text("Copying this one over it leaves nothing of the endpoint now in Custom.")
+        }
+    }
+
+    // MARK: - A service that has left the catalogue
+
+    /// Said where the tiles are, because the tiles are what stopped showing it. A row can leave
+    /// Ties — no public API, a legal risk, a privacy story it argues with — but the endpoint the
+    /// user pasted into it and the key they saved for it are theirs, so nothing of either is
+    /// deleted and the way to go on using them is one button.
+    private func retiredNotice(_ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(
+                "Ties no longer has a row for \(id). What you saved for it is still here, and Custom does everything it did.",
+                systemImage: "info.circle"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            Button("Copy its endpoint to Custom") { startAdoption() }
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Asks first if there is something in Custom to lose, and only then.
+    private func startAdoption() {
+        if LookupSettings.hasSavedSomething(for: LookupCatalog.customId) {
+            confirmingAdoption = true
+        } else {
+            adoptRetired()
+        }
+    }
+
+    private func adoptRetired() {
+        guard let id = retiredId else { return }
+        LookupSettings.adoptRetired(id)
+        // The notice goes with the choice it was about; the Form animates both on `selectedId`.
+        retiredId = nil
+        selectedId = LookupCatalog.customId
+        config = LookupSettings.config(for: LookupCatalog.customId)
+        refreshStatus()
     }
 
     // MARK: - The described endpoint
 
-    @ViewBuilder
-    private func customEndpointSection(_ spec: LookupSpec) -> some View {
+    private var customEndpointSection: some View {
         Section {
             TextField("URL", text: field(\.urlTemplate), prompt: Text("https://api.example.com/v1/numbers/{phone_plain}"))
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
-            if spec.preset != nil, config.urlTemplate.isEmpty {
-                // The one thing a preset cannot fill in, said where the empty box is.
-                Label("Ties ships no endpoint for \(spec.name). Paste the URL your own access gives you — the reply below is already mapped.", systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             HStack(spacing: 8) {
                 TextField("Header", text: optionalField(\.headerName), prompt: Text("Authorization"))
                 TextField("Header value", text: field(\.headerTemplate), prompt: Text("Bearer {key}"))
@@ -265,6 +316,10 @@ struct LookupSettingsView: View {
     private func choose(_ id: String) {
         selectedId = selectedId == id ? nil : id
         LookupSettings.setSelectedId(selectedId)
+        // Choosing a tile answers the notice: the retired id is no longer what is saved, so the
+        // line about it would be describing a choice that has been replaced. Nothing it offered
+        // to copy has been touched.
+        retiredId = nil
         // Each service keeps its own endpoint, so switching tiles loads that one's rather than
         // carrying the last one's URL across.
         config = LookupSettings.config(for: selectedId ?? id)

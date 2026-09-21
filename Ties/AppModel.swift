@@ -62,6 +62,13 @@ final class AppModel {
     /// `warmEmbedder()` if that model can't be loaded.
     var embedder: any Embedder
 
+    /// True once `warmEmbedder()` has had to fall back. It is worth a line on screen rather
+    /// than a silent downgrade: `HashEmbedder` indexes and searches perfectly happily, but it
+    /// matches words rather than meanings, so a search for "photographer" stops finding the
+    /// person whose profile says "shoots weddings" — and somebody who doesn't know that reads
+    /// it as Ties having got worse at its job.
+    private(set) var embedderDegraded = false
+
     /// Query side of the index. Derived from `embedder` rather than stored, so a fallback can
     /// never leave searching and indexing on different vectors.
     var search: SearchService { SearchService(store: store, embedder: embedder) }
@@ -241,6 +248,7 @@ final class AppModel {
             _ = try await embedder.embed("Ties")
         } catch {
             embedder = HashEmbedder()
+            embedderDegraded = true
         }
     }
 
@@ -389,8 +397,9 @@ final class AppModel {
     }
 
     /// The full probe set, each one configured with whatever optional key the user has saved
-    /// and with how much work `mode` says a person is worth. `UsernameProbe` is skipped
-    /// (rather than crashing the scan) if the bundled WhatsMyName dataset can't be read.
+    /// and with how much work `mode` says a person is worth. `UsernameProbe` is left out
+    /// entirely when the mode asks for no sites — a quick run — and skipped (rather than
+    /// crashing the scan) if the bundled WhatsMyName dataset can't be read.
     ///
     /// `mode` defaults to the saved one; it is a parameter at all so a caller with a mode in
     /// hand — a screen that has just been switched — doesn't have to write it to
@@ -416,7 +425,7 @@ final class AppModel {
             GitHubProbe(token: Keychain.get(account: "github")),
             SearchProbe(backend: searchWith, mode: mode),
         ]
-        if let dataset = try? WMNDataset.bundled() {
+        if mode.usernameSites > 0, let dataset = try? WMNDataset.bundled() {
             probes.append(UsernameProbe(
                 dataset: dataset,
                 maxSites: mode.usernameSites,

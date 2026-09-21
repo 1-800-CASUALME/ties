@@ -94,15 +94,14 @@ ever agreeing to it, and it is the one thing Ties promises never to do. What Tie
 | Service | What it answers |
 | --- | --- |
 | Twilio Lookup | The name registered to the line (CNAM, United States only), plus carrier and line type worldwide. Documented, paid per lookup, your own key. |
-| GetContact | The names other people saved a number under. Ties ships **no endpoint and no token** for it — GetContact has no public API, and the unofficial ones work by uploading your whole address book. Bring access you already have; the reply is already mapped for you. |
-| Custom | Any HTTP service you already have access to. You give the URL, the header your key goes in, and where the names and labels sit in the answer. No code. |
+| Custom | Any HTTP service you already have access to. You give the URL, the header your key goes in, and where the names and labels sit in the answer — including the crowd-sourced shape, where each item carries a name and how many people used it. No code. |
 
-The last two rows are the honest answer to "there must be a way": if you have your own access to a
+The Custom row is the honest answer to "there must be a way": if you have your own access to a
 service — a business account, an API key, anything with an HTTP endpoint — you paste its URL into
-Settings › Lookup and Ties uses it. A named row like GetContact is a **preset, not an integration**:
-it fills in which key of the reply is the name and which is the count, and leaves the endpoint and
-the key to you. Ties will not reverse-engineer a phone app's private API, and will not upload your
-address book to earn access to a database built out of everyone else's.
+Settings › Lookup and Ties uses it. There is no named row for any crowd-sourced service, because a
+named row without an endpoint behind it is a suggestion, not an integration. Ties will not
+reverse-engineer a phone app's private API, and will not upload your address book to earn access to
+a database built out of everyone else's.
 
 What comes back is used the way it deserves. A name **registered to the line** counts as strongly as
 a name someone set on their own WhatsApp account: it can settle which web profile is theirs. A name
@@ -141,16 +140,17 @@ gated. The switch shows as a lock next to the provider tile.
 ## How long does research take?
 
 Quick — the default — is about 5–10 seconds a person on the built-in engines, and faster with a
-Tavily or Exa key, since those search several people at once instead of one query at a time.
-Thorough is around 30 seconds a person: four searches, forty username sites and every page it can
-reach. Switch between them with the hare and the tortoise on the research screen, or in Settings ›
+Tavily or Exa key, since those search several people at once instead of one query at a time. It
+runs one or two searches and reads three pages, and checks no username sites at all: they were
+most of the time a quick person took and the least of what it found. Thorough is around 30 seconds
+a person: four searches, forty username sites and every page it can reach. Switch between them with the hare and the tortoise on the research screen, or in Settings ›
 Research. Nothing is lost either way — you can leave a long run going, pause it, or change depth
 or engine half way through, and whoever has already been researched stays researched.
 
 Without a key, Ties searches in hidden web views — two at once by default, up to four in Settings ›
-Research, each pacing itself. Two engines are scraped: DuckDuckGo first, then Yahoo. When one of
-them starts asking a view to prove it is not a robot, that view moves to the other engine for ten
-minutes instead of waiting. Quick mode also caps a person at 25 seconds, and skips the search
+Research, each pacing itself. One engine is scraped: DuckDuckGo. When it starts asking a view to
+prove it is not a robot, that view sits out ten minutes instead of holding the run up, and the
+query goes to one of the others. Quick mode also caps a person at 25 seconds, and skips the search
 altogether when a link the person shared already says who they are.
 
 ## Providers

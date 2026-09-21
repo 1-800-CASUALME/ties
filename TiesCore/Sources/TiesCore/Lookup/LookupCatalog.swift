@@ -21,10 +21,6 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
     /// True when this entry is a described endpoint rather than a coded integration: the user
     /// supplies the URL, and `CustomLookupProvider` does the calling.
     public let usesCustomEndpoint: Bool
-    /// The mapping this service's answers usually need, filled in for the user. Never an
-    /// endpoint: a preset saves the tedious half — which key in the reply is the name, which is
-    /// the count — and leaves the half only the user's own access can supply.
-    public let preset: CustomLookupConfig?
 
     public init(
         id: String,
@@ -35,8 +31,7 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
         secretLabel: String,
         keyURL: String? = nil,
         coverage: String,
-        usesCustomEndpoint: Bool = false,
-        preset: CustomLookupConfig? = nil
+        usesCustomEndpoint: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -47,7 +42,6 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
         self.keyURL = keyURL
         self.coverage = coverage
         self.usesCustomEndpoint = usesCustomEndpoint
-        self.preset = preset
     }
 }
 
@@ -119,23 +113,7 @@ public struct CustomLookupConfig: Codable, Sendable, Hashable {
 /// The lookup services Ties knows how to talk to.
 public enum LookupCatalog {
     public static let twilioId = "twilio"
-    public static let getcontactId = "getcontact"
     public static let customId = "custom-lookup"
-
-    /// The shape a "what do other people save this number as" service answers in: a list of
-    /// labels, each with how many people used it. It is the mapping, not the service — there is
-    /// no URL here, and there is no token here.
-    static let tagServicePreset = CustomLookupConfig(
-        urlTemplate: "",
-        headerName: "Authorization",
-        headerTemplate: "{key}",
-        namesPath: "result.tags[]",
-        nameField: "tag",
-        countField: "count",
-        tagsPath: "",
-        tagField: nil,
-        namesAreCrowd: true
-    )
 
     public static let all: [LookupSpec] = [
         LookupSpec(
@@ -146,17 +124,6 @@ public enum LookupCatalog {
             secretLabel: "Auth Token",
             keyURL: "https://www.twilio.com/console",
             coverage: "The name registered to the line (CNAM), plus carrier and line type. Caller name is United States only; carrier and line type are worldwide. Billed per lookup, including lookups that find nothing."
-        ),
-        LookupSpec(
-            id: getcontactId,
-            name: "GetContact",
-            fallbackSymbol: "person.2.badge.key.fill",
-            identifierLabel: nil,
-            secretLabel: "Key",
-            keyURL: "https://business.getcontact.com/",
-            coverage: "The names other people saved a number under. Ties ships no endpoint and no token for it: GetContact has no public API, and the unofficial ones work by uploading your whole address book — which Ties will not do. Bring access you already have, paste its URL, and the reply is already mapped for you.",
-            usesCustomEndpoint: true,
-            preset: tagServicePreset
         ),
         LookupSpec(
             id: customId,

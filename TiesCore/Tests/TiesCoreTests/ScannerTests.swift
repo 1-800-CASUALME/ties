@@ -336,6 +336,17 @@ private func emailHashFinding(_ url: String) -> ProbeFinding {
     #expect(!error.contains("fast:"))
 }
 
+/// Username sites are what thorough is for. A quick run asks for none, which is the signal
+/// `AppModel.makeScanner` reads to leave `UsernameProbe` out of the probe set altogether — a
+/// probe built for zero sites would still derive usernames and still cost a person time.
+@Test func quickChecksNoUsernameSitesAndThoroughChecksForty() {
+    #expect(ScanMode.quick.usernameSites == 0)
+    #expect(ScanMode.thorough.usernameSites == 40)
+    // The multiplier is untouched: it is what quick would cost if it ever checked a site again.
+    #expect(ScanMode.quick.usernameCandidates == 2)
+    #expect(ScanMode.thorough.usernameCandidates == 4)
+}
+
 @Test func quickCapsAPersonAtTwentyFiveSecondsAndThoroughDoesNot() async throws {
     #expect(ScanMode.quick.perPersonBudget == .seconds(25))
     #expect(ScanMode.thorough.perPersonBudget == nil)

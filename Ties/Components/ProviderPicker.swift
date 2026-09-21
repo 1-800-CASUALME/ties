@@ -1,35 +1,83 @@
 import SwiftUI
 import TiesCore
 
-/// The provider catalogue as a grid of logos, one row of tiles per tier, divided from the next.
+/// The provider catalogue as a grid of logos: the five worth trying first, and every other one
+/// behind More, a row of tiles per tier and divided from the next.
+///
+/// Twenty-six logos at once is a catalogue rather than a choice, and the first screen of setup is
+/// the worst place to hand somebody one. The five up front are one good answer each to "what
+/// should I pick", one per way of running a model: nothing to set up (Apple Intelligence), a free
+/// tier (Gemini), a paid key (Anthropic, OpenAI), and a server on this Mac that no word leaves
+/// (Ollama). The other twenty-one are still all there, one disclosure away, and More opens by
+/// itself when the chosen provider is inside it — a Settings pane must never draw a choice as
+/// unmade because it is folded up.
 ///
 /// Shared by setup's Choose-your-AI screen and Settings' Providers tab: they show the same
 /// catalogue and the same green dots, and differ only in what selecting one leads to. Detection
 /// is the caller's to run — the wizard keeps its own copy of the results.
 struct ProviderGrid: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let detections: [String: DetectResult]
     let selectedId: String?
     let onSelect: (String) -> Void
 
-    /// The tiers in catalogue order; each becomes one row of the grid.
+    /// The five shown before More, in the order they are drawn.
+    private static let featuredIds = ["apple", "gemini", "anthropic", "openai", "ollama"]
+
+    /// The tiers in catalogue order; each becomes one row of the grid inside More.
     private let tiers: [ProviderTier] = [.onDevice, .freeCloud, .cli, .local, .paidCloud, .custom]
+
+    @State private var showingMore = false
 
     var body: some View {
         VStack(spacing: 12) {
-            ForEach(tiers, id: \.self) { tier in
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
-                    ForEach(ProviderCatalog.all.filter { $0.tier == tier }) { spec in
-                        LogoTile(
-                            spec,
-                            detected: detections[spec.id],
-                            selected: selectedId == spec.id
-                        ) {
-                            onSelect(spec.id)
+            grid(Self.featuredIds.compactMap(ProviderCatalog.spec))
+            DisclosureGroup("More", isExpanded: $showingMore) {
+                VStack(spacing: 12) {
+                    ForEach(rest) { group in
+                        grid(group.specs)
+                        if group.id != rest.last?.id {
+                            Divider()
                         }
                     }
                 }
-                if tier != tiers.last {
-                    Divider()
+                .padding(.top, 12)
+            }
+        }
+        // A provider chosen in an earlier session is in whichever half it is in; the disclosure
+        // follows the selection rather than the user having to go looking for their own choice.
+        .onChange(of: selectedId, initial: true) {
+            if let selectedId, !Self.featuredIds.contains(selectedId) { showingMore = true }
+        }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: showingMore)
+    }
+
+    /// Everything that isn't featured, grouped by tier, with the tiers nobody is left in
+    /// dropped — an empty row would otherwise draw as a divider with nothing above it.
+    private var rest: [TierGroup] {
+        tiers.compactMap { tier in
+            let specs = ProviderCatalog.all.filter { $0.tier == tier && !Self.featuredIds.contains($0.id) }
+            return specs.isEmpty ? nil : TierGroup(tier: tier, specs: specs)
+        }
+    }
+
+    /// One row of More: the tier is the identity, because a tier appears once.
+    private struct TierGroup: Identifiable {
+        let tier: ProviderTier
+        let specs: [ProviderSpec]
+        var id: ProviderTier { tier }
+    }
+
+    private func grid(_ specs: [ProviderSpec]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12)], spacing: 12) {
+            ForEach(specs) { spec in
+                LogoTile(
+                    spec,
+                    detected: detections[spec.id],
+                    selected: selectedId == spec.id
+                ) {
+                    onSelect(spec.id)
                 }
             }
         }

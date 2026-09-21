@@ -149,10 +149,15 @@ public struct SearchEngine: Sendable, Identifiable {
         linkDecoder: SearchEngine.decodeBingLink
     )
 
-    /// The second engine the pool can fail over to: seven results for the spike query, every
-    /// one of them a `linkedin.com/in` profile, linked straight out with no redirector on the
-    /// anonymous layout — and titles and snippets in exactly the shape `LinkedInSnippet`
-    /// already parses.
+    /// Off: scraping a second engine broke often, so DuckDuckGo alone is in the pool.
+    ///
+    /// It passed the spike — seven results for the spike query, every one of them a
+    /// `linkedin.com/in` profile, linked straight out with no redirector on the anonymous
+    /// layout, and titles and snippets in exactly the shape `LinkedInSnippet` already parses —
+    /// which is why the definition stays rather than being deleted. It was keeping it working
+    /// that did not hold up. A failover onto an engine that may or may not answer buys less
+    /// than it costs to maintain, and re-enabling it is a one-word change the day its page is
+    /// worth reading again.
     ///
     /// The rows are `div.algo`, but their title is *not* in an `h3` on that layout (the spike
     /// census counted 0 of those against 7 rows), so the first outbound anchor in the row is
@@ -180,6 +185,7 @@ public struct SearchEngine: Sendable, Identifiable {
         })()
         """,
         challengeMarkers: ["captcha", "solve the challenge", "not a bot"],
+        enabled: false,
         linkDecoder: SearchEngine.decodeYahooLink
     )
 
@@ -219,9 +225,10 @@ public struct SearchEngine: Sendable, Identifiable {
         enabled: false
     )
 
-    /// Every engine that has been tried, in failover order — the ones that work first, so a
-    /// challenged web view moves from DuckDuckGo to Yahoo. `SearchPool` uses the enabled
-    /// ones; the rest are here as the record of what the spike found.
+    /// Every engine that has been tried, in failover order — the ones that work first.
+    /// `SearchPool` uses the enabled ones, which is DuckDuckGo on its own: a challenged web
+    /// view has nowhere to move to and sits out its cooldown instead. The rest are here as the
+    /// record of what the spike found and what using them was like.
     public static let all: [SearchEngine] = [.duckduckgo, .yahoo, .bing, .brave, .mojeek]
 
     /// The engines a pool may actually move a worker onto.

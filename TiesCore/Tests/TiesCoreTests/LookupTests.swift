@@ -309,34 +309,30 @@ private final class CountingProvider: LookupProvider, @unchecked Sendable {
     #expect(provider.calls.isEmpty)
 }
 
-@Test func aPresetMapsTheReplyAndStillHasNoEndpointToCall() throws {
-    let spec = try #require(LookupCatalog.spec(LookupCatalog.getcontactId))
-    let preset = try #require(spec.preset)
+/// The catalogue ships no named row for a crowd-sourced service — there was one, and a row that
+/// names a service Ties has no endpoint or token for is a suggestion rather than an integration.
+/// What it named is still every bit of what Custom does, which is the whole of why it could go:
+/// somebody with their own access describes the same reply and gets the same answer back.
+@Test func customCoversTheCrowdSourcedShapeWithoutACatalogueRowForOne() throws {
+    #expect(LookupCatalog.spec("getcontact") == nil)
 
-    #expect(spec.usesCustomEndpoint)
-    // The half a preset can honestly fill in.
-    #expect(preset.namesPath == "result.tags[]")
-    #expect(preset.nameField == "tag")
-    #expect(preset.countField == "count")
-    #expect(preset.namesAreCrowd)
-    // The half it must not: no endpoint ships, so nothing can be called until the user has
-    // their own access.
-    #expect(preset.urlTemplate.isEmpty)
-    #expect(!preset.isUsable)
+    let custom = try #require(LookupCatalog.spec(LookupCatalog.customId))
+    #expect(custom.usesCustomEndpoint)
 
-    // With a URL of the user's own, the preset reads a tag-shaped reply without another word
-    // being typed.
-    var configured = preset
-    configured.urlTemplate = "https://their-own-access.example/v1/{phone_plain}"
-    #expect(configured.isUsable)
-    let provider = CustomLookupProvider(id: spec.id, config: configured, key: "k", client: FakeHTTP())
+    // `result.tags[]` → a name, how many people used it, and crowd rather than registered: the
+    // mapping the named row used to fill in, typed into the Custom form instead.
+    #expect(crowdConfig.isUsable)
+    let provider = CustomLookupProvider(id: custom.id, config: crowdConfig, key: "k", client: FakeHTTP())
     let result = provider.parse(try JSONSerialization.jsonObject(with: crowdAnswer))
     #expect(result.names.map(\.value) == ["Dr Sara", "Sara Ahmed"])
-    #expect(result.providerId == LookupCatalog.getcontactId)
+    #expect(result.names.first?.count == 31)
+    #expect(result.names.allSatisfy { $0.kind == .crowd })
+    #expect(result.tags == ["Cardiologist"])
+    #expect(result.providerId == LookupCatalog.customId)
 }
 
 @Test func everyCatalogueEntryHasAKeyFieldAndAnHonestLineAboutWhatItAnswers() {
-    #expect(LookupCatalog.all.count >= 3)
+    #expect(LookupCatalog.all.count >= 2)
     for spec in LookupCatalog.all {
         #expect(!spec.secretLabel.isEmpty)
         #expect(spec.coverage.count > 40)
