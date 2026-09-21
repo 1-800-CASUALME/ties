@@ -98,7 +98,9 @@ public struct AgentSettings: Codable, Sendable, Equatable {
 
         // In the same directory, so the rename cannot cross a filesystem; dot-prefixed and
         // unique, so two saves racing each other do not write the same temporary file.
-        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        let prefix = ".\(url.lastPathComponent)."
+        Self.sweepTemporaries(in: directory, prefix: prefix)
+        let temporary = directory.appendingPathComponent(prefix + UUID().uuidString)
         guard fm.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temporary.path])
         }
@@ -109,6 +111,27 @@ public struct AgentSettings: Codable, Sendable, Equatable {
                 NSFilePathErrorKey: url.path,
                 NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(failure)),
             ])
+        }
+    }
+
+    /// Removes temporaries a crash between the write and the rename left behind. Each one is a
+    /// copy of this file, token and all, so they cannot be left lying in a directory that is
+    /// world-readable by default. Only ones older than a minute: a save racing this one is
+    /// milliseconds from renaming its own away, and deleting it would break that save rather
+    /// than tidy up after it.
+    private static func sweepTemporaries(in directory: URL, prefix: String) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            // Not `.skipsHiddenFiles`: the temporaries being swept are dot-prefixed.
+            options: [.skipsSubdirectoryDescendants]
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix(prefix) {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if Date.now.timeIntervalSince(modified) > 60 {
+                try? fm.removeItem(at: entry)
+            }
         }
     }
 

@@ -298,7 +298,7 @@ public struct AgentService: Sendable {
 
     private func search(_ query: String, limit: Int) async throws -> [[String: Any]] {
         let found = try await SearchService(store: store, embedder: embedder).ask(query, limit: limit)
-        let hits = try await visibleHits(found, query: query, limit: limit)
+        let hits = try await visibleHits(found, query: query)
         return try payloads(ids: hits.map(\.personId), why: Dictionary(hits.map { ($0.personId, $0.why) }, uniquingKeysWith: { first, _ in first }), detail: .list)
     }
 
@@ -335,14 +335,19 @@ public struct AgentService: Sendable {
     /// What this does not close: *who* comes back is now a fact about the query and the
     /// profiles, but the *order* is still the app's fused ranking, and that ranking has read the
     /// keyword half — so a person kept on a visible word can be first because their note matched
-    /// as well. A network smaller than `limit` is the same residue seen from the other side:
-    /// every profile is then in a vector-only answer of that size, so everybody a search finds
-    /// is kept, and the same names come back for every query with only their order moving.
-    /// Closing that would mean ranking differently from the search the app itself runs, which is
-    /// the one thing this server is built not to do; it is written down here instead.
-    private func visibleHits(_ hits: [SearchResult], query: String, limit: Int) async throws -> [SearchResult] {
+    /// as well. Closing that would mean ranking differently from the search the app itself runs,
+    /// which is the one thing this server is built not to do; it is written down here instead.
+    ///
+    /// Neither half of this widens on request. The word test is the client's query against what
+    /// the scope shows, and the ranking is cut at a width this file chooses (`vectorCut`), not
+    /// at the `limit` the call carries — see `vectorRanking`.
+    private func visibleHits(_ hits: [SearchResult], query: String) async throws -> [SearchResult] {
         guard !settings.scope.covers(.everything), !hits.isEmpty else { return hits }
-        let words = Self.words(query)
+        // The text `SearchService` searched, not the text the client typed: it strips a leading
+        // "?" before embedding, and a filter that ranked on a different vector than the search
+        // it mirrors would be measuring somebody else's answer.
+        let cleaned = Self.stripped(query)
+        let words = Self.words(cleaned)
         let profiles = try store.profilesByPerson()
         // Ranked at most once, and only if some hit needs the second justification.
         var vectorOnly: Set<String>?
@@ -355,7 +360,7 @@ public struct AgentService: Sendable {
                 continue
             }
             if vectorOnly == nil {
-                vectorOnly = try await vectorRanking(query, limit: limit)
+                vectorOnly = try await vectorRanking(cleaned)
             }
             if vectorOnly?.contains(hit.personId) == true {
                 kept.append(hit)
@@ -364,10 +369,16 @@ public struct AgentService: Sendable {
         return kept
     }
 
-    /// Who a search of this embedder's vectors alone would have answered `query` with, at the
-    /// size this call asked for: `SearchService`'s semantic half — the same cosine over the same
-    /// `allEmbeddings(embedderId:)`, the same floor, the same ordering — cut to `limit` instead
-    /// of being fused with a keyword list built out of notes and aliases.
+    /// Who a search of this embedder's vectors alone would have answered `query` with:
+    /// `SearchService`'s semantic half — the same cosine over the same
+    /// `allEmbeddings(embedderId:)`, the same floor, the same ordering — cut to a fixed few
+    /// instead of being fused with a keyword list built out of notes and aliases.
+    ///
+    /// **The cut is ours, not the caller's.** It was the answer's `limit` for one round, which
+    /// made the width of a privacy filter a number the client sends: asking for 25 people
+    /// widened the oracle fivefold over the default, and on an install with 25 or fewer
+    /// researched profiles it admitted everybody. What a client asks to be shown and how much a
+    /// scope may confirm are different questions, and only the second one is the user's.
     ///
     /// Both the floor and the cut are necessary, and neither is sufficient:
     ///
@@ -376,30 +387,48 @@ public struct AgentService: Sendable {
     ///   "quantum chromodynamics" at ~0.82 against a growth lead's profile, four times the
     ///   floor — so on the embedder this server actually runs, a threshold test passes every hit
     ///   whatever the query was.
-    /// - The **cut alone** admits everything too, whenever the network is smaller than the cut:
-    ///   the top five of four people is four people, at any cosine at all, including none.
+    /// - The **cut alone** admits everything too, whenever there are no more vectors than the
+    ///   cut: the top five of four people is four people, at any cosine at all, including none.
     ///
-    /// Together they are exactly the question "would a vector-only search have shown this
-    /// person", which is the one that can be answered without reading a note.
+    /// So a ranking that excludes nobody answers with nobody: it has not ranked anything, and a
+    /// branch that asserts nothing must not justify anything. A young install — vectors exist
+    /// only for researched profiles, and there can be thousands of contacts before there are a
+    /// handful of those — therefore answers from visible words alone until it has enough
+    /// profiles for the ranking to mean something.
+    ///
+    /// "Excludes nobody" is measured against every vector this embedder wrote, not against the
+    /// ones that cleared the floor: an embedder that puts thirty-nine of forty profiles below
+    /// the floor has excluded them exactly as surely as the cut would have, and counting only
+    /// the survivors would switch this branch off on any install whose embedder actually
+    /// discriminates — which is every install where semantic search is worth having.
     ///
     /// Asking for this embedder's vectors is also what excludes every profile written by
     /// another one: a cosine across two spaces is a number without a meaning, and a high one is
     /// worse than a low one.
-    private func vectorRanking(_ query: String, limit: Int) async throws -> Set<String> {
+    private func vectorRanking(_ query: String) async throws -> Set<String> {
         guard let asked = try? await embedder.embed(query) else { return [] }
+        let candidates = try store.allEmbeddings(embedderId: embedder.id)
         var scored: [(personId: String, cosine: Float)] = []
-        for stored in try store.allEmbeddings(embedderId: embedder.id) {
-            let cosine = Vector.cosine(asked, stored.vector)
+        for candidate in candidates {
+            let cosine = Vector.cosine(asked, candidate.vector)
             if cosine > Self.semanticFloor {
-                scored.append((personId: stored.personId, cosine: cosine))
+                scored.append((personId: candidate.personId, cosine: cosine))
             }
         }
         scored.sort { lhs, rhs in
             // Ties broken by id, so two identical calls never disagree about who was last in.
             lhs.cosine != rhs.cosine ? lhs.cosine > rhs.cosine : lhs.personId < rhs.personId
         }
-        return Set(scored.prefix(limit).map { $0.personId })
+        let ranked = scored.prefix(Self.vectorCut)
+        guard ranked.count < candidates.count else { return [] }
+        return Set(ranked.map { $0.personId })
     }
+
+    /// How many people a vector-only ranking may justify, whatever the client asked to be shown.
+    /// Five because that is what `find_people` answers with when nobody names a number, and
+    /// because "who do I know who can help with X" is a question with about that many answers —
+    /// but mostly because this number has to be the server's.
+    private static let vectorCut = 5
 
     /// The cosine below which `SearchService` does not call a vector a semantic hit at all.
     /// Mirrored rather than shared because it is private there; on its own it decides almost
@@ -415,6 +444,17 @@ public struct AgentService: Sendable {
         "who", "can", "help", "with", "the", "and", "for", "that", "someone",
         "know", "me", "a", "an", "to", "of", "in", "on", "is",
     ]
+
+    /// The query as `SearchService.ask` sees it: trimmed, and without the leading "?" people
+    /// type into a search field. Mirrored rather than shared because it is private there.
+    private static func stripped(_ query: String) -> String {
+        var cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("?") {
+            cleaned.removeFirst()
+            cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleaned
+    }
 
     private static func words(_ query: String) -> [String] {
         NameMatcher.normalize(query)

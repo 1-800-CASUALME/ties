@@ -186,6 +186,19 @@ private func people(_ result: [String: Any]) -> [[String: Any]] {
 
 @Test func suggestForIsFindPeopleCappedAtFour() async throws {
     let (store, sara, _) = try await seed()
+    // Prose does not repeat a profile word for word — "I need someone who knows growth" has
+    // "need" and "knows" in it and no profile does — so this is the tool that leans on the
+    // vector ranking, and a ranking needs more than one profile to be one. Six more people,
+    // none of them about growth.
+    let e = HashEmbedder()
+    for (index, occupation) in ["Dentist", "Pilot", "Carpenter", "Cardiologist", "Translator", "Farmer"].enumerated() {
+        let other = Person(givenName: "Other\(index)", familyName: "Person")
+        let facts = ProfileFacts(occupation: occupation)
+        try store.upsertPeople([other], channels: [])
+        try store.upsertProfile(Profile(personId: other.id, facts: facts, confidence: 1, providerId: "x",
+                                        embedding: try await e.embed(facts.searchableText), embedderId: e.id))
+    }
+
     let r = try await service(store).call("suggest_for", arguments: ["description": "I need someone who knows growth"])
     #expect(people(r).count <= 4)
     #expect(people(r).first?["id"] as? String == sara.id)
@@ -370,40 +383,83 @@ private struct ConeEmbedder: Embedder {
     static func profile(tilt: Float) -> [Float] { [1, tilt] }
 }
 
-@Test func aNarrowConeOfVectorsCannotJustifyANoteHit() async throws {
+/// A store of `decoys` people whose profiles point almost exactly at any query — as mean-pooled
+/// contextual vectors do — plus Sara, whose profile points furthest from it while still cosining
+/// 0.89, and whose note holds a phrase her profile does not.
+private func coneStore(decoys: Int) async throws -> (Store, Person, ConeEmbedder) {
     let store = try Store.inMemory()
     let e = ConeEmbedder()
-    // Four people whose profiles point almost exactly at any query — as mean-pooled contextual
-    // vectors do — and Sara, whose profile points furthest from it while still cosining 0.89.
-    for (index, tilt) in [Float(0.5), 0.46, 0.42, 0.38].enumerated() {
+    for index in 0..<decoys {
         let decoy = Person(givenName: "Decoy\(index)", familyName: "Person")
         try store.upsertPeople([decoy], channels: [])
         try store.upsertProfile(Profile(personId: decoy.id, facts: ProfileFacts(occupation: "Consultant \(index)"),
-                                        confidence: 1, providerId: "x", embedding: ConeEmbedder.profile(tilt: tilt), embedderId: e.id))
+                                        confidence: 1, providerId: "x",
+                                        embedding: ConeEmbedder.profile(tilt: 0.5 - Float(index) * 0.04), embedderId: e.id))
     }
     let sara = Person(givenName: "Sara", familyName: "Ahmed")
     try store.upsertPeople([sara], channels: [])
     try store.upsertProfile(Profile(personId: sara.id, facts: ProfileFacts(occupation: "Growth lead"),
                                     confidence: 1, providerId: "x", embedding: ConeEmbedder.profile(tilt: 0), embedderId: e.id))
     try store.upsertNote(Note(personId: sara.id, body: "Her brother keeps falcons near Tabuk."))
+    return (store, sara, e)
+}
+
+private func coneService(_ store: Store, _ e: ConeEmbedder, _ scope: AgentScope) -> AgentService {
+    AgentService(store: store, embedder: e, settings: AgentSettings(enabled: true, scope: scope, token: "t"),
+                 audit: nil, client: "test")
+}
+
+@Test func aNarrowConeOfVectorsCannotJustifyANoteHit() async throws {
+    let (store, sara, e) = try await coneStore(decoys: 8)
 
     // A threshold test would have passed her four times over: in this space nothing is far from
     // anything, which is why the first fix's floor admitted every hit on the real embedder.
     let asked = try await e.embed("falcons Tabuk")
     #expect(Vector.cosine(asked, ConeEmbedder.profile(tilt: 0)) > 0.8)
 
-    func service(_ scope: AgentScope) -> AgentService {
-        AgentService(store: store, embedder: e, settings: AgentSettings(enabled: true, scope: scope, token: "t"),
-                     audit: nil, client: "test")
-    }
     // She is a hit, because the phrase is in her note, and the scope that may show a note says so.
-    let shown = people(try await service(.everything).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
+    let shown = people(try await coneService(store, e, .everything).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
     #expect(shown.contains { $0["id"] as? String == sara.id })
-    // Below it she is outside what a vector-only search of this size would have answered with,
-    // and the profiles that rank above her are still there.
-    let narrowed = people(try await service(.profiles).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
+    // Below it she is outside what a vector-only search would have answered with, and the
+    // profiles that rank above her are still there.
+    let narrowed = people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 2]))
     #expect(!narrowed.contains { $0["id"] as? String == sara.id })
     #expect(!narrowed.isEmpty)
+}
+
+@Test func theFiltersWidthIsNotTheCallersToChoose() async throws {
+    let (store, sara, e) = try await coneStore(decoys: 8)
+    // Asking to be shown 25 people is a request about the answer, not about how much a scope
+    // may confirm: the ranking is still cut where this server cuts it.
+    let wide = people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 25]))
+    #expect(!wide.contains { $0["id"] as? String == sara.id })
+    #expect(wide.count <= 5)
+    // And the same call at the scope that may show a note still answers with her.
+    #expect(people(try await coneService(store, e, .everything).call("find_people", arguments: ["query": "falcons Tabuk", "limit": 25]))
+        .contains { $0["id"] as? String == sara.id })
+}
+
+@Test func aRankingThatExcludesNobodyJustifiesNobody() async throws {
+    // Four vectors and a cut of five: the ranking drops no one, so it has not ranked anything,
+    // and nothing may lean on it. A young install answers from visible words alone.
+    let (store, sara, e) = try await coneStore(decoys: 3)
+    let narrowed = people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "falcons Tabuk"]))
+    #expect(narrowed.isEmpty)
+    #expect(people(try await coneService(store, e, .everything).call("find_people", arguments: ["query": "falcons Tabuk"]))
+        .contains { $0["id"] as? String == sara.id })
+    // The profile's own words still answer, at any size of network.
+    #expect(people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "Growth lead"]))
+        .contains { $0["id"] as? String == sara.id })
+}
+
+@Test func aLeadingQuestionMarkRanksTheSameWayTheSearchDoes() async throws {
+    let (store, sara, e) = try await coneStore(decoys: 8)
+    // `SearchService` strips the "?" before embedding; so does the filter, or the two would be
+    // ranking different vectors and the filter would not be mirroring the search it filters.
+    let asked = people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "?Growth lead"]))
+    #expect(asked.contains { $0["id"] as? String == sara.id })
+    #expect(people(try await coneService(store, e, .profiles).call("find_people", arguments: ["query": "?falcons Tabuk"]))
+        .allSatisfy { $0["id"] as? String != sara.id })
 }
 
 @Test func aGuessedWordCannotHideInsideAVisibleOne() async throws {
@@ -425,3 +481,25 @@ private struct ConeEmbedder: Embedder {
 
 
 
+
+@Test func aCrashedSaveLeavesNoTokenBehindIt() throws {
+    let directory = tmp()
+    let url = directory.appendingPathComponent("agent.json")
+    let fm = FileManager.default
+
+    // What a crash between the write and the rename leaves behind: a whole copy of the file,
+    // token and all, with nothing to ever clean it up.
+    let abandoned = directory.appendingPathComponent(".agent.json.\(UUID().uuidString)")
+    try Data(#"{"token":"leaked"}"#.utf8).write(to: abandoned)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: abandoned.path)
+    // And what a save racing this one looks like: the same shape, seconds old.
+    let inFlight = directory.appendingPathComponent(".agent.json.\(UUID().uuidString)")
+    try Data("{}".utf8).write(to: inFlight)
+
+    try AgentSettings(enabled: true, token: "t").save(to: url)
+
+    #expect(!fm.fileExists(atPath: abandoned.path))
+    #expect(fm.fileExists(atPath: inFlight.path))   // not ours to remove: it is about to rename itself away
+    #expect(AgentSettings.load(from: url)?.token == "t")
+    #expect(try fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+}
