@@ -278,7 +278,9 @@ struct MainWindow: View {
                 }
                 return DeckOrder.order(found, candidates: candidates)
             }.value
-            guard !Task.isCancelled else { return }
+            // Nobody left with a question in them — the rows were settled between the last load
+            // and this click. An overlay onto "Nothing to review" is worse than no overlay.
+            guard !Task.isCancelled, !ordered.isEmpty else { return }
             withAnimation(.snappy) { reviewDeckIds = ordered }
         }
     }

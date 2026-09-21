@@ -152,8 +152,13 @@ struct SourcesView: View {
     ///
     /// Nothing about it can stop the wizard. With every file source off or locked there is no
     /// service to build and Continue behaves exactly as it always did; a sweep that throws —
-    /// Full Disk Access withdrawn between the status check and the read — is swallowed, because
+    /// Full Disk Access withdrawn between the status check and the read — still advances, because
     /// the next screen degrades to Thin and Silent by itself rather than needing to be told.
+    ///
+    /// `triaged` records what the pass actually wrote, not that it was attempted. A sweep that
+    /// threw, or that matched nobody, has told Select nothing, and Select's "these tiers come
+    /// from the contact cards alone" line exists for exactly that case: setting the flag on the
+    /// attempt would suppress the caption precisely when it is true.
     private func triageThenContinue() {
         guard triageTask == nil else { return }
         guard let service = model.makeTriageService() else {
@@ -168,10 +173,10 @@ struct SourcesView: View {
             // thumbnail per row, and at a few thousand contacts that is felt where the window is
             // drawn.
             let ids = await Task.detached { (try? store.allPeople().map(\.id)) ?? [] }.value
-            _ = try? await service.run(personIds: ids)
+            let written = (try? await service.run(personIds: ids)) ?? 0
             guard !Task.isCancelled else { return }
             triageTask = nil
-            state.triaged = true
+            state.triaged = written > 0
             state.next()
         }
     }

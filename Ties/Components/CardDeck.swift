@@ -1,56 +1,6 @@
 import SwiftUI
 import TiesCore
 
-/// The order the deck asks its questions in (triage design §6): by how much the answer is worth.
-///
-/// People with two candidates scoring close together come first — that is the ambiguity the user
-/// is uniquely able to resolve and the scorer never will — and a person with one lone, weak
-/// candidate comes last, because "is this them or nobody?" is the cheapest question in the pile.
-/// Anybody the scorer already settled on is not in the deck at all.
-enum DeckOrder {
-    /// The person ids worth putting in a deck, in the order to ask about them.
-    ///
-    /// People with no candidate still pending, and people with one already accepted, are dropped:
-    /// there is no question left to ask about either. The ordering is total — margin, then the
-    /// top score, then the name, then the id — so the same deck built twice asks in the same
-    /// order rather than reshuffling itself between openings.
-    static func order(_ people: [Person], candidates: [String: [Candidate]]) -> [String] {
-        struct Entry {
-            var person: Person
-            /// The gap between the best two pending candidates. `nil` when there is only one,
-            /// which is what sends that person to the back.
-            var margin: Double?
-            var top: Double
-        }
-
-        var entries: [Entry] = []
-        for person in people {
-            let all = candidates[person.id] ?? []
-            guard !all.contains(where: { $0.status == .accepted }) else { continue }
-            let pending = all.filter { $0.status == .pending }.sorted { $0.score > $1.score }
-            guard let best = pending.first else { continue }
-            let margin = pending.count >= 2 ? best.score - pending[1].score : nil
-            entries.append(Entry(person: person, margin: margin, top: best.score))
-        }
-
-        return entries.sorted { lhs, rhs in
-            switch (lhs.margin, rhs.margin) {
-            case (nil, .some): return false
-            case (.some, nil): return true
-            case let (left?, right?) where left != right: return left < right
-            default: break
-            }
-            // Same kind of question, so the stronger candidate first: a yes is quicker to give
-            // than a no, and a lone weak candidate is the very last thing worth asking about.
-            if lhs.top != rhs.top { return lhs.top > rhs.top }
-            let byName = lhs.person.displayName.localizedStandardCompare(rhs.person.displayName)
-            if byName != .orderedSame { return byName == .orderedAscending }
-            return lhs.person.id < rhs.person.id
-        }
-        .map(\.person.id)
-    }
-}
-
 /// One card at a time, filling the screen, answered with the two halves of the keyboard: **left
 /// is not them, right is them** (triage design §6).
 ///
@@ -218,11 +168,17 @@ struct CardDeck: View {
 
             Spacer()
 
+            // ⌘Z lives on this button rather than in `onKeyPress`. The app keeps the standard
+            // Edit menu, and `NSMenu.performKeyEquivalent` runs before the responder chain that
+            // feeds `onKeyPress` — so Edit ▸ Undo would get first refusal on the key. A button
+            // shortcut is on the same path and wins there deterministically, which is what this
+            // key has to be: it is the whole reason a deck is trustworthy.
             Button {
                 undo()
             } label: {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
+            .keyboardShortcut("z", modifiers: .command)
             .disabled(undoStack.isEmpty)
             .help("Undo the last answer (⌘Z)")
         }
@@ -412,15 +368,14 @@ struct CardDeck: View {
     }
 
     /// Handles a key. The keyboard is the deck: left is not them, right is them, down or space
-    /// puts the card back at the end, ⌘Z takes an answer back, Escape leaves.
+    /// puts the card back at the end, Escape leaves.
+    ///
+    /// ⌘Z is not here. It is the Undo button's `keyboardShortcut`, because a key equivalent is
+    /// offered the event before the responder chain this runs on is, and the standard Edit menu's
+    /// own Undo sits on that earlier path. Anything held with Command belongs to a menu, so it is
+    /// passed straight through rather than guessed at.
     private func key(_ press: KeyPress) -> KeyPress.Result {
-        if press.modifiers.contains(.command) {
-            // ⇧⌘Z is redo everywhere else on this Mac; there is no redo here, so it is left alone
-            // rather than quietly meaning undo again.
-            guard press.characters.lowercased() == "z", !press.modifiers.contains(.shift) else { return .ignored }
-            undo()
-            return .handled
-        }
+        guard !press.modifiers.contains(.command) else { return .ignored }
         switch press.key {
         case .leftArrow:
             answer(.reject)
@@ -516,9 +471,14 @@ struct CardDeck: View {
     /// The ones that were accepted go back first: `setCandidateStatus` rejects the siblings of an
     /// accepted candidate, so restoring an accept before the rest would undo the restore of the
     /// rest.
+    ///
+    /// The answer stays on the stack until every write has gone through. A write that throws part
+    /// way leaves the store half restored, and dropping the record then would leave the screen
+    /// and the database disagreeing with no way back to either; keeping it means the button, and
+    /// ⌘Z, are still there to try the same restore again.
     private func undo() {
         focused = true
-        guard let answer = undoStack.popLast() else { return }
+        guard let answer = undoStack.last else { return }
         let ordered = answer.previousStatuses.sorted { lhs, rhs in
             (lhs.value == .accepted ? 0 : 1) < (rhs.value == .accepted ? 0 : 1)
         }
@@ -531,6 +491,7 @@ struct CardDeck: View {
             errorMessage = error.localizedDescription
             return
         }
+        undoStack.removeLast()
 
         withAnimation(.snappy) {
             candidates[answer.personId] = (candidates[answer.personId] ?? []).map { candidate in

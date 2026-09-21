@@ -176,11 +176,15 @@ struct ReviewView: View {
     }
 
     /// Opens the deck over the people the scorer could not settle, hardest question first.
+    ///
+    /// `DeckOrder` is stricter than this screen's own `unsure` test — it drops anybody the scorer
+    /// auto-matched, which that test does not — so the deck can come out empty with people still
+    /// counted on the button. There is then nothing to open.
     private func openDeck() {
         let doubtful = Set(unsure)
-        withAnimation(.snappy) {
-            deckIds = DeckOrder.order(people.filter { doubtful.contains($0.id) }, candidates: candidatesByPerson)
-        }
+        let ordered = DeckOrder.order(people.filter { doubtful.contains($0.id) }, candidates: candidatesByPerson)
+        guard !ordered.isEmpty else { return }
+        withAnimation(.snappy) { deckIds = ordered }
     }
 
     /// The judge's control, which is two different things depending on who would answer.

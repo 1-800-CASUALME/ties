@@ -22,6 +22,13 @@ struct SelectView: View {
     @State private var groups: [String: PersonGroup] = [:]
     /// The rows as they are drawn: tiered, sorted, filtered, duplicates folded away.
     @State private var sections: [TierSection] = []
+    /// Whether a Lookup provider is set up, and so whether the estimate has lookups to bill.
+    ///
+    /// Read once with everything else and held, because asking is not a flag read:
+    /// `LookupSettings.isConfigured()` builds an HTTP client and goes to the Keychain, and the
+    /// estimate is recomputed on every pass over `body` — which is every keystroke in the search
+    /// field. A Keychain round trip does not belong on a render path.
+    @State private var lookupConfigured = false
     @State private var query = ""
     @State private var expanded: [Tier: Bool] = Dictionary(
         uniqueKeysWithValues: Tier.allCases.map { ($0, $0.selectedByDefault) }
@@ -100,7 +107,7 @@ struct SelectView: View {
                 )
                 .help("Anyone you have talked to since then counts as Close")
 
-                Toggle("Include people I've never talked to", isOn: tierSelection(.silent))
+                Toggle("Include people I've never talked to", isOn: includeSilent)
                     .toggleStyle(.switch)
                     .help("Ticks everyone in Silent")
 
@@ -320,7 +327,7 @@ struct SelectView: View {
             people: state.selectedIds.count,
             mode: model.scanMode,
             concurrency: model.scanConcurrency,
-            lookupsPerPerson: LookupSettings.isConfigured() ? 1 : 0
+            lookupsPerPerson: lookupConfigured ? 1 : 0
         )
     }
 
@@ -362,6 +369,28 @@ struct SelectView: View {
         )
     }
 
+    /// The switch above the list, which is a stored answer rather than a derived one.
+    ///
+    /// Reading it off the selection the way a tier's checkbox does gets two things wrong: a
+    /// Silent tier with nobody in it could never be switched on at all, and ticking the last
+    /// Silent row by hand would flip a setting the wizard carries between screens without anybody
+    /// having asked for it. So this reads `state.includeSilent` and writes the rows; the Silent
+    /// checkbox writes `state.includeSilent` back, so using either control keeps both in step.
+    private var includeSilent: Binding<Bool> {
+        Binding(
+            get: { state.includeSilent },
+            set: { isOn in
+                state.includeSilent = isOn
+                let ids = rowIds(in: .silent)
+                if isOn {
+                    state.selectedIds.formUnion(ids)
+                } else {
+                    state.selectedIds.subtract(ids)
+                }
+            }
+        )
+    }
+
     private func rowIds(in tier: Tier) -> [String] {
         sections.first { $0.tier == tier }?.rows.map(\.id) ?? []
     }
@@ -392,6 +421,8 @@ struct SelectView: View {
         var channels: [String: [Channel]] = [:]
         var signals: [String: LocalSignals] = [:]
         var groups: [String: PersonGroup] = [:]
+        /// Asked here, with the rest of the reading, because it is a Keychain call.
+        var lookupConfigured = false
         var failure: String?
 
         /// `proposing` re-runs the duplicate finder and replaces the standing proposals. Once
@@ -399,6 +430,7 @@ struct SelectView: View {
         /// given against, and re-running the finder after every answer would be re-asking the
         /// question they just answered.
         init(store: Store, proposing: Bool) {
+            lookupConfigured = LookupSettings.isConfigured()
             do {
                 people = try store.allPeople()
                 channels = try store.channelsByPerson(ids: people.map(\.id))
@@ -424,6 +456,7 @@ struct SelectView: View {
             channels = snapshot.channels
             signals = snapshot.signals
             groups = snapshot.groups
+            lookupConfigured = snapshot.lookupConfigured
             errorMessage = snapshot.failure
             rebuild()
         }
