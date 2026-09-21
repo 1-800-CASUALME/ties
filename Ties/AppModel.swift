@@ -687,10 +687,18 @@ final class AppModel {
     /// Replaces the token, which is what revoking one means: `AgentSettings.accepts(token:)`
     /// compares against exactly this string, so an agent still holding the old one is refused
     /// on its very next call.
+    ///
+    /// The old token comes back if the file could not be written. What the server accepts is
+    /// whatever is in `agent.json`, so a new token this app is holding and that file is not is
+    /// a token nothing accepts — the pane would show a revocation that did not happen and hand
+    /// out a config no agent can use.
     @discardableResult
     func revokeAgentToken() -> String? {
+        let previous = agentSettings.token
         agentSettings.token = AgentSettings.newToken()
-        return saveAgentSettings()
+        guard let failure = saveAgentSettings() else { return nil }
+        agentSettings.token = previous
+        return failure
     }
 
     /// Forgets the switch, the scope, the token and the trail — the agent half of "Delete

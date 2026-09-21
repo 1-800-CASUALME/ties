@@ -11,15 +11,29 @@ import TiesCore
 /// control writes `agent.json` the moment it is touched, and `ties-mcp` re-reads that file
 /// before every call — so nothing here waits on a restart of the app or of the agent, and the
 /// copy says so rather than leaving the user to hope.
+///
+/// The rule every control obeys: **it never claims a protection the file does not hold.** The
+/// controls read the value in memory and the server reads the file, so a write that fails puts
+/// the value back and says so beside the control that failed — otherwise a switch could read
+/// "off" while `agent.json` still said `enabled: true` and the server went on answering.
 struct AgentsSettingsView: View {
     @Environment(AppModel.self) private var model
 
-    /// How often the trail re-reads itself while this pane is open, so a call made by an agent
-    /// in another window appears here without anything being clicked.
-    private static let refreshInterval = Duration.seconds(5)
+    /// How often the trail looks to see whether it has grown. A beat, not a read — see
+    /// `followTheTrail()`.
+    private static let beat = Duration.seconds(5)
 
     @State private var entries: [AgentAuditEntry] = []
+    /// The size and modification date the trail had when it was last read, so a beat that finds
+    /// them unchanged costs one `stat` instead of a whole file.
+    @State private var lastSeen: TrailStamp?
+    /// `Bundle.url(forAuxiliaryExecutable:)` goes to the filesystem, so it is resolved once on
+    /// appear rather than on every pass through `body`.
+    @State private var serverURL: URL?
     @State private var confirmingRevoke = false
+    /// The last write that failed, and which control it belongs to.
+    @State private var failure: SaveFailure?
+    /// Something that went right and is worth a line — a token copied, a token replaced.
     @State private var message: String?
 
     var body: some View {
@@ -27,6 +41,7 @@ struct AgentsSettingsView: View {
             Section {
                 Toggle("Let agents ask who you know", isOn: enabled)
                     .toggleStyle(.switch)
+                warning(.theSwitch)
             } footer: {
                 Text("Off, an agent that asks is told agents are off and nothing is read — not even to say who exists. Ties reads this switch again before every request, so turning it on, narrowing it, or turning it off reaches a conversation that is already running. Nothing to restart.")
                     .font(.caption)
@@ -46,6 +61,7 @@ struct AgentsSettingsView: View {
                     }
                 }
                 .pickerStyle(.radioGroup)
+                warning(.scope)
             } footer: {
                 Text("Ties applies the level in the server, so an agent cannot ask for more than you grant here. Message content never leaves. Agents get what Ties derived, never what it read.")
                     .font(.caption)
@@ -55,6 +71,7 @@ struct AgentsSettingsView: View {
             Section {
                 Toggle("Let an agent add a note to a person", isOn: allowNotes)
                     .toggleStyle(.switch)
+                warning(.notes)
             } footer: {
                 Text("A note is the only thing an agent can write, and it arrives signed with the agent's name, in the person's own notes, where you will see it. The note is saved before its line in the trail below, so an agent that reports a failed note may have written it anyway — look at the person before asking twice.")
                     .font(.caption)
@@ -67,6 +84,8 @@ struct AgentsSettingsView: View {
                         Text(maskedToken)
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel("Token, hidden")
+                            .accessibilityValue(tokenTail)
                         Spacer(minLength: 0)
                         Button("Copy", action: copyToken)
                         Button("New Token…") { confirmingRevoke = true }
@@ -74,9 +93,9 @@ struct AgentsSettingsView: View {
                 }
                 HStack(spacing: 10) {
                     Button("Copy Config", action: copyConfig)
-                        .disabled(model.mcpExecutableURL == nil)
-                    if let executable = model.mcpExecutableURL {
-                        Text(executable.path)
+                        .disabled(serverURL == nil)
+                    if let serverURL {
+                        Text(serverURL.path)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -91,6 +110,7 @@ struct AgentsSettingsView: View {
                     }
                     Spacer(minLength: 0)
                 }
+                warning(.token)
                 if let message {
                     Text(message)
                         .font(.caption)
@@ -105,15 +125,13 @@ struct AgentsSettingsView: View {
             }
 
             Section {
-                if entries.isEmpty {
-                    Text("Nothing yet. Every call an agent makes lands here.")
+                if rows.isEmpty {
+                    Text("Nothing answered yet. A call Ties refused — agents off, a token it no longer accepts, a tool past the scope — leaves no line, so an empty list means nothing has been answered, not that nothing has asked.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    List {
-                        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                            AuditRow(entry: entry)
-                        }
+                    List(rows) { row in
+                        AuditRow(entry: row.entry)
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -122,12 +140,12 @@ struct AgentsSettingsView: View {
                 HStack {
                     Spacer()
                     Button("Clear", role: .destructive, action: clear)
-                        .disabled(entries.isEmpty)
+                        .disabled(rows.isEmpty)
                 }
             } header: {
                 Text("What agents have asked")
             } footer: {
-                Text("The last hundred calls: who asked, which tool, what they asked and how many people came back — never which people they were.")
+                Text("The last hundred answered calls: who asked, which tool, what they asked and how many people came back. A refused call is not written down at all — the line comes after the answer — so this is a record of what agents got, never of what they tried. Where a call was about one person, these lines name the tool and not the person.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -139,7 +157,10 @@ struct AgentsSettingsView: View {
         } message: {
             Text("The token every agent's config holds stops working immediately, on its very next call. Copy the config again wherever you pasted it.")
         }
-        .task { await refreshWhileVisible() }
+        .task {
+            serverURL = model.mcpExecutableURL
+            await followTheTrail()
+        }
     }
 
     // MARK: - The scope, said in full
@@ -165,43 +186,72 @@ struct AgentsSettingsView: View {
 
     // MARK: - Writing it down
 
-    /// Each control writes the whole file as it is touched — there is no "done" on a settings
-    /// pane, and the file is a hundred bytes — and says so when it couldn't. The answer is for
-    /// the two callers that hand the token out: a token copied out of a file that was never
-    /// written is one the server will never be shown.
-    @discardableResult
-    private func save() -> Bool {
-        message = model.saveAgentSettings()
-        return message == nil
+    /// Which control a failed write belongs to, so the warning appears beside the thing that did
+    /// not take rather than as a caption two sections below it.
+    private enum AgentControl {
+        case theSwitch, scope, notes, token
+    }
+
+    private struct SaveFailure: Equatable {
+        let control: AgentControl
+        let reason: String
+    }
+
+    /// Sets one field, writes the file, and puts the field back when the write fails.
+    ///
+    /// The order is the point. Each control reads the value in memory while the server reads
+    /// `agent.json`, so a value left changed after a failed write is a control claiming a
+    /// protection the file does not hold: a switch reading "off" while the file still says
+    /// `enabled: true` and `AgentService` goes on answering, a scope reading "profiles only"
+    /// while the file still grants notes and phone numbers. Putting the value back keeps the
+    /// control and the file saying the same thing, and the warning beside it says what happened.
+    private func set<Value>(_ field: WritableKeyPath<AgentSettings, Value>, to value: Value, control: AgentControl) {
+        let previous = model.agentSettings[keyPath: field]
+        model.agentSettings[keyPath: field] = value
+        if let reason = model.saveAgentSettings() {
+            model.agentSettings[keyPath: field] = previous
+            message = nil
+            withAnimation(.snappy) { failure = SaveFailure(control: control, reason: reason) }
+        } else {
+            withAnimation(.snappy) { failure = nil }
+        }
+    }
+
+    /// What a control says when its write failed: that nothing changed, and why — beside the
+    /// control, in a warning treatment, because the only thing worse than a privacy setting that
+    /// will not save is one that will not save quietly.
+    @ViewBuilder
+    private func warning(_ control: AgentControl) -> some View {
+        if let failure, failure.control == control {
+            Label {
+                Text("This didn't take. Ties couldn't save agent.json, so agents still work exactly as they did. \(failure.reason)")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+            }
+            .font(.callout)
+            .foregroundStyle(.red)
+            .transition(.opacity)
+        }
     }
 
     private var enabled: Binding<Bool> {
         Binding(
             get: { model.agentSettings.enabled },
-            set: {
-                model.agentSettings.enabled = $0
-                save()
-            }
+            set: { set(\.enabled, to: $0, control: .theSwitch) }
         )
     }
 
     private var scope: Binding<AgentScope> {
         Binding(
             get: { model.agentSettings.scope },
-            set: {
-                model.agentSettings.scope = $0
-                save()
-            }
+            set: { set(\.scope, to: $0, control: .scope) }
         )
     }
 
     private var allowNotes: Binding<Bool> {
         Binding(
             get: { model.agentSettings.allowNotes },
-            set: {
-                model.agentSettings.allowNotes = $0
-                save()
-            }
+            set: { set(\.allowNotes, to: $0, control: .notes) }
         )
     }
 
@@ -210,58 +260,59 @@ struct AgentsSettingsView: View {
     /// Dots and the last four characters. Enough to tell the token an agent's config holds from
     /// the one that replaced it, and not enough to be either.
     private var maskedToken: String {
-        let token = model.agentSettings.token
         let dots = String(repeating: "•", count: 12)
-        guard token.count > 4 else { return dots }
-        return dots + token.suffix(4)
+        guard model.agentSettings.token.count > 4 else { return dots }
+        return dots + model.agentSettings.token.suffix(4)
     }
 
-    /// Saves before handing the token out. Until something saves, the token is one this launch
-    /// made up and no file has: copying it without writing it would give an agent a token the
-    /// server will never be shown.
+    /// What VoiceOver reads instead of twelve bullets.
+    private var tokenTail: String {
+        let token = model.agentSettings.token
+        return token.count > 4 ? "Hidden, ending \(token.suffix(4))" : "Not set yet"
+    }
+
+    /// Writes the settings as they stand, so the token about to be handed out is one the file
+    /// has. Until something saves, the token is one this launch made up and no file holds:
+    /// copying it would give an agent a token the server is never shown.
+    private func pinToken() -> Bool {
+        if let reason = model.saveAgentSettings() {
+            message = nil
+            withAnimation(.snappy) { failure = SaveFailure(control: .token, reason: reason) }
+            return false
+        }
+        withAnimation(.snappy) { failure = nil }
+        return true
+    }
+
     private func copyToken() {
-        guard save() else { return }
+        guard pinToken() else { return }
         copy(model.agentSettings.token)
         message = "Token copied. It goes in the agent's environment as TIES_AGENT_TOKEN."
     }
 
     private func copyConfig() {
-        guard let executable = model.mcpExecutableURL, let json = Self.config(executable, token: model.agentSettings.token) else {
+        guard let serverURL,
+              let json = AgentClientConfig.json(executable: serverURL, token: model.agentSettings.token) else {
             message = "There is no server in this copy of Ties to point an agent at yet."
             return
         }
-        guard save() else { return }
+        guard pinToken() else { return }
         copy(json)
         message = model.agentSettings.enabled
             ? "Config copied. Paste it into your agent's config file."
             : "Config copied. Agents are still off — the switch above is what makes it answer."
     }
 
+    /// `AppModel` puts the old token back when the file could not be written, so a failure here
+    /// is a revocation that did not happen and has to read as one.
     private func revoke() {
-        message = model.revokeAgentToken() ?? "New token. Copy the config again wherever you pasted the old one."
-    }
-
-    /// The block an agent's config file wants: `mcpServers` with a command to spawn and the
-    /// token in its environment. `ties-mcp` talks over the pipe the client spawns it with, so
-    /// there is no address in here to get wrong, and `TIES_AGENT_TOKEN` is the whole of what
-    /// says the user meant to hand this network to that agent.
-    ///
-    /// Built through `JSONSerialization` rather than string interpolation so that a path or a
-    /// token with a quote in it is still valid JSON when it is pasted.
-    private static func config(_ executable: URL, token: String) -> String? {
-        let block: [String: Any] = [
-            "mcpServers": [
-                "ties": [
-                    "command": executable.path,
-                    "env": ["TIES_AGENT_TOKEN": token],
-                ],
-            ],
-        ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: block,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        ) else { return nil }
-        return String(data: data, encoding: .utf8)
+        if let reason = model.revokeAgentToken() {
+            message = nil
+            withAnimation(.snappy) { failure = SaveFailure(control: .token, reason: reason) }
+        } else {
+            withAnimation(.snappy) { failure = nil }
+            message = "New token. Copy the config again wherever you pasted the old one."
+        }
     }
 
     private func copy(_ text: String) {
@@ -271,32 +322,81 @@ struct AgentsSettingsView: View {
 
     // MARK: - The trail
 
-    /// Re-reads the trail on arrival and every few seconds after. The file is appended to by a
-    /// different process, so there is nothing to observe — and reading a hundred short lines is
-    /// cheap enough to simply do again.
-    private func refreshWhileVisible() async {
+    /// One line of the trail, with an identity that survives a refresh.
+    ///
+    /// Keying `ForEach` by position would give every row a new identity the moment a call lands,
+    /// because the newest line goes on the front and shifts the rest — so one new call
+    /// cross-fades the whole list instead of inserting a row. The key is the line's own contents
+    /// instead, which are what the file holds and do not move. Two byte-identical lines are
+    /// possible (the trail's timestamps are whole seconds), so a counter distinguishes them; a
+    /// third identical line renumbers the other two, which costs one cross-fade in a case that
+    /// costs nothing.
+    private struct TrailRow: Identifiable {
+        let id: String
+        let entry: AgentAuditEntry
+    }
+
+    private var rows: [TrailRow] {
+        var seen: [String: Int] = [:]
+        return entries.map { entry in
+            let key = "\(entry.at.timeIntervalSince1970)|\(entry.client)|\(entry.tool)|\(entry.query)|\(entry.count)"
+            let repeats = seen[key, default: 0]
+            seen[key] = repeats + 1
+            return TrailRow(id: repeats == 0 ? key : "\(key)|\(repeats)", entry: entry)
+        }
+    }
+
+    /// What the trail file looked like when it was last read.
+    private struct TrailStamp: Equatable {
+        let size: Int
+        let modified: Date?
+    }
+
+    /// Follows the trail for as long as this view is alive — which is longer than it is on
+    /// screen, because a `TabView` keeps the tabs the user has already visited, so this goes on
+    /// beating behind the Lookup tab.
+    ///
+    /// That is affordable only because a beat is a `stat`. `AgentAudit.recent` reads the whole
+    /// append-only file and keeps the last hundred lines, so the read costs as much as the trail
+    /// is long — and doing that every five seconds forever, for a tab nobody is looking at, is
+    /// the kind of thing that turns up later as a mystery. The file only ever grows, so its size
+    /// and modification date are enough to know there is nothing to re-read.
+    private func followTheTrail() async {
         while !Task.isCancelled {
-            await reload()
+            await reloadIfChanged()
             do {
-                try await Task.sleep(for: Self.refreshInterval)
+                try await Task.sleep(for: Self.beat)
             } catch {
                 return
             }
         }
     }
 
-    /// Off the main actor: the file is as long as the user's agents have been busy, and
-    /// decoding it is not work the window should stop for.
-    private func reload() async {
+    private func reloadIfChanged() async {
         let audit = model.agentAudit
+        let stamp = Self.stamp(of: audit.url)
+        guard stamp != lastSeen else { return }
+        lastSeen = stamp
+        // Off the main actor: the file is as long as the user's agents have been busy, and
+        // decoding it is not work the window should stop for.
         let loaded = await Task.detached { (try? audit.recent(limit: 100)) ?? [] }.value
         guard loaded != entries else { return }
         withAnimation(.snappy) { entries = loaded }
     }
 
+    /// The trail's size and modification date, or `nil` when there is no file — which is what a
+    /// trail that has never been written and one that was just cleared both look like.
+    private static func stamp(of url: URL) -> TrailStamp? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else {
+            return nil
+        }
+        return TrailStamp(size: values.fileSize ?? 0, modified: values.contentModificationDate)
+    }
+
     private func clear() {
         do {
             try model.agentAudit.clear()
+            lastSeen = nil
             withAnimation(.snappy) { entries = [] }
         } catch {
             message = error.localizedDescription
@@ -307,65 +407,25 @@ struct AgentsSettingsView: View {
 // MARK: - One line of the trail
 
 /// One call, as the pane says it: *Claude Code asked "who knows Stripe onboarding" — 3 people,
-/// 14:22* (design §5.5).
-///
-/// **Why two of the tools name no one.** The trail's `query` field holds whatever the call was
-/// about, which for `get_person` and `add_note` is a person id. §5.5 records the tool, the query
-/// and the count and *never the people*, so this pane does not resolve those ids to names: the
-/// pane is the only place a name could come back, and putting it here would undo in the reading
-/// exactly what the file went to the trouble of not writing. Showing the raw id instead would
-/// keep the letter of that and say nothing a person can read. So those two lines say what
-/// happened and leave the person out — and the note itself, signed and sitting in that person's
-/// notes, is where the user sees which one it was.
+/// 14:22* (design §5.5). The sentence and the count come from `TiesCore`, where they are tested
+/// against the server's own list of tools; what is left here is the layout and the clock.
 private struct AuditRow: View {
     let entry: AgentAuditEntry
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(sentence)
+            Text(entry.sentence)
                 .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 8)
-            Text("\(count), \(time)")
+            Text("\(entry.countPhrase), \(time)")
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
         }
         .padding(.vertical, 1)
-    }
-
-    private var sentence: String {
-        switch entry.tool {
-        case "find_people", "suggest_for":
-            "\(entry.client) asked \u{201C}\(entry.query)\u{201D}"
-        case "get_person":
-            "\(entry.client) read one profile"
-        case "list_groups":
-            "\(entry.client) listed your groups"
-        case "people_in_group":
-            "\(entry.client) asked who is in a group"
-        case "recently_active":
-            "\(entry.client) asked who you have spoken to in \(entry.query)"
-        case "add_note":
-            "\(entry.client) left a note on a person"
-        default:
-            "\(entry.client) called \(entry.tool)"
-        }
-    }
-
-    /// What came back, counted in whatever the answer was made of — `list_groups` returns
-    /// groups, and a line reading "0 people" for four of them would be wrong twice over.
-    private var count: String {
-        switch entry.tool {
-        case "list_groups":
-            "\(entry.count) \(entry.count == 1 ? "group" : "groups")"
-        case "add_note":
-            "saved"
-        default:
-            "\(entry.count) \(entry.count == 1 ? "person" : "people")"
-        }
     }
 
     /// The time for anything today, the date as well for anything older: a hundred lines can
