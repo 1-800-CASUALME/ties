@@ -78,7 +78,7 @@ struct ScanView: View {
             .animation(.snappy, value: model.usesWebSearchPool)
 
             ProgressCaptionView(
-                progress: collecting ? state.collectProgress : state.scanProgress,
+                progress: shownProgress,
                 startedAt: collecting ? state.collectStartedAt : state.scanStartedAt,
                 work: collecting ? .collect : .research,
                 onPause: pause,
@@ -91,6 +91,10 @@ struct ScanView: View {
             )
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
+
+            if keyWasRefused {
+                keyRefusedAction
+            }
 
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -125,6 +129,7 @@ struct ScanView: View {
                 .animation(.snappy, value: done.isEmpty)
         }
         .padding(.top, 24)
+        .animation(.snappy, value: keyWasRefused)
         .task { await scan() }
         .task { await waitForFirstEvent() }
         .sheet(item: $askingKeyFor) { choice in
@@ -133,6 +138,43 @@ struct ScanView: View {
                 if useIt { switchTo(choice.id) }
             }
         }
+    }
+
+    // MARK: - A refused key
+
+    /// The run this screen is showing right now: the local sources while they are being read,
+    /// the research after that. Read in one place so the caption and anything hung underneath it
+    /// can never be about different runs.
+    private var shownProgress: ScanProgress {
+        collecting ? state.collectProgress : state.scanProgress
+    }
+
+    /// Whether the banner on screen is the one about a key the engine wouldn't take. Matched on
+    /// the words `Scanner.keyRefusedNotice` builds, which is the only notice the user can
+    /// actually do something about — and what they can do about it is in Settings, not here.
+    ///
+    /// It asks the progress being *shown*, not the scan's: during the collection the caption is
+    /// about Messages and Mail, and a Settings button parked under that sentence would look like
+    /// it was about them.
+    private var keyWasRefused: Bool {
+        shownProgress.notice?.contains("refused your key") == true
+    }
+
+    /// The way out of the banner above: the key is in Settings › Research, beside the Test
+    /// button that would have caught this before the run started. The engine menu at the top of
+    /// this screen changes engine; only Settings can fix the key.
+    private var keyRefusedAction: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            SettingsLink {
+                Text("Settings…")
+            }
+            .controlSize(.small)
+            .help("Fix the key in Settings › Research")
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .transition(.opacity)
     }
 
     // MARK: - How deep, and which engine

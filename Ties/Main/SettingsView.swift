@@ -11,7 +11,7 @@ struct SettingsView: View {
             GeneralSettingsView()
                 .tabItem { Label("General", systemImage: "gearshape") }
             ProviderSettingsView()
-                .tabItem { Label("Providers", systemImage: "sparkles") }
+                .tabItem { Label("AI", systemImage: "sparkles") }
             ResearchSettingsView()
                 .tabItem { Label("Research", systemImage: "magnifyingglass") }
             SourcesSettingsView()
@@ -196,7 +196,7 @@ private struct GeneralSettingsView: View {
     }
 }
 
-// MARK: - Providers
+// MARK: - AI
 
 /// The same catalogue grid and key fields setup uses, plus the way back into setup for contacts
 /// that weren't picked the first time.
@@ -334,6 +334,13 @@ private struct ResearchSettingsView: View {
         )
     }
 
+    private var secondOpinion: Binding<Bool> {
+        Binding(
+            get: { model.secondOpinion },
+            set: { model.secondOpinion = $0 }
+        )
+    }
+
     var body: some View {
         Form {
             Section {
@@ -357,6 +364,17 @@ private struct ResearchSettingsView: View {
                 .help("Parallel web searches")
             } footer: {
                 Text("DuckDuckGo needs no key and is used whenever the chosen engine has none; it runs in hidden web views, and more of them means more people researched at once. Quick runs one or two searches, fifteen username sites and three pages for each person; thorough runs four searches, forty sites and every page. All three take effect on the next research run.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle("Ask DuckDuckGo as well on thorough runs", isOn: secondOpinion)
+                    .toggleStyle(.switch)
+            } footer: {
+                Text(model.usesWebSearchPool
+                    ? "On a thorough run the chosen engine and DuckDuckGo are both asked, and the two answers are merged. DuckDuckGo is free, so this costs nothing extra. With DuckDuckGo itself chosen there is no second engine to ask."
+                    : "On a thorough run the chosen engine and DuckDuckGo are both asked, and the two answers are merged. DuckDuckGo is free, so this costs nothing extra.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

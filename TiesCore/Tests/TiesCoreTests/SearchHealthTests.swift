@@ -74,3 +74,64 @@ struct NamedBackend: SearchBackend {
     #expect(notices.contains(Scanner.keyRefusedNotice(engine: "Tavily", fallback: "DuckDuckGo")))
     #expect(try store.counts(kind: .scan)[.done] == 5)
 }
+
+/// The banner has to name the engine whose key is bad even when the query went to two engines
+/// at once: that name is the only part of it the user can act on.
+@Test func aRefusedKeyNamesTheChosenEngineEvenWhenASecondOpinionWasAsked() async throws {
+    let store = try Store.inMemory()
+    let people = (0..<5).map { Person(givenName: "P\($0)", familyName: "Test", organization: "Acme") }
+    try store.upsertPeople(people, channels: [])
+    let refused = FailingBackend(id: "tavily", error: SearchBackendError.unauthorized)
+    let free = NamedBackend(id: "duckduckgo")
+    // What a thorough run with the second opinion on actually builds: the chosen engine and the
+    // free one asked together, with the free one also standing by as the fallback.
+    let scanner = Scanner(
+        store: store,
+        probes: [SearchProbe(backend: FanOutSearchBackend(primary: refused, secondary: free), mode: .quick)],
+        client: FakeHTTP(),
+        mode: .quick,
+        concurrency: 1,
+        searchFallback: free
+    )
+    var notices: [String] = []
+    for await p in await scanner.run(personIds: people.map(\.id)) { if let n = p.notice { notices.append(n) } }
+    #expect(notices.contains(Scanner.keyRefusedNotice(engine: "Tavily", fallback: "DuckDuckGo")))
+    #expect(!notices.contains { $0.contains("two engines") })
+}
+
+/// The case `forget` exists for, on the engine that has never been tested: the user hits Test,
+/// then pastes a different key before the answer comes back. A verdict about the key that has
+/// just been replaced must not land under the one now in the field — and "there was no row to
+/// drop" is not a reason to let it.
+@Test func forgettingAnUntestedEngineStillAbandonsTheTestInFlight() {
+    var ledger = SearchHealthLedger()
+    // The Test button reads the generation as it starts the query.
+    let started = ledger.generation
+    #expect(ledger.health(for: "tavily") == nil)
+
+    // Every keystroke in the key field forgets the verdict. There isn't one yet.
+    ledger.forget("tavily")
+
+    // The first key's answer arrives now.
+    #expect(ledger.store(.refused, for: "tavily", startedAt: started) == nil)
+    #expect(ledger.health(for: "tavily") == nil)
+}
+
+/// The other half of the same rule: a test started after the key settled is the one whose answer
+/// counts, so the guard can't just be "drop everything".
+@Test func aVerdictFromAfterTheKeyChangedIsKept() {
+    var ledger = SearchHealthLedger()
+    ledger.restore(SearchHealthLedger.Record(health: .refused, checkedAt: .distantPast), for: "tavily")
+    ledger.forget("tavily")
+    #expect(ledger.health(for: "tavily") == nil)
+
+    let started = ledger.generation
+    #expect(ledger.store(.working(results: 3, seconds: 0.4), for: "tavily", startedAt: started) != nil)
+    #expect(ledger.health(for: "tavily") == .working(results: 3, seconds: 0.4))
+
+    // And "Delete Everything" abandons a test in flight the same way.
+    let secondTest = ledger.generation
+    ledger.clear()
+    #expect(ledger.store(.working(results: 9, seconds: 0.1), for: "tavily", startedAt: secondTest) == nil)
+    #expect(ledger.health(for: "tavily") == nil)
+}

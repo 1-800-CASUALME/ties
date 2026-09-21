@@ -23,6 +23,9 @@ final class AppModel {
         static let scanMode = "scanMode"
         static let providerConfigPrefix = "providerConfig."
         static let shareSignals = "ai.shareSignals"
+        static let secondOpinion = "search.secondOpinion"
+        /// Set once `dropMachineWrittenModels` has run. See it for why it must not run twice.
+        static let migratedProviderModels = "migratedProviderModels"
     }
 
     let store: Store
@@ -45,6 +48,9 @@ final class AppModel {
     /// the case that hurts, and thorough is half a minute each. Held here as well as in
     /// `UserDefaults` so the two pickers showing it redraw when either changes it.
     private(set) var scanMode: ScanMode
+    /// What the last real query to each engine did, and the Test button behind it. Advisory:
+    /// it says whether an engine *works*, never whether it may be chosen.
+    let searchHealth: SearchHealthStore
 
     /// Why the database on disk couldn't be opened, if it couldn't. `nil` in every normal case
     /// — including the one where an unopenable file was moved aside and a fresh one opened in
@@ -89,7 +95,22 @@ final class AppModel {
 
     private var setupCompleted: Bool
     private var providerId: String?
+    private var secondOpinionWanted: Bool
     private let defaults: UserDefaults
+
+    /// Whether a thorough run asks DuckDuckGo as well as the chosen engine and merges the two
+    /// answers (§3.2). On by default, because the second engine is the free one: thorough costs
+    /// no more in money than it did, and a hard person — a common name, no employer — is exactly
+    /// where the second engine's answer is the one worth having.
+    ///
+    /// Quick runs ignore it: one engine, the chosen one, is what quick means.
+    var secondOpinion: Bool {
+        get { secondOpinionWanted }
+        set {
+            secondOpinionWanted = newValue
+            defaults.set(newValue, forKey: Keys.secondOpinion)
+        }
+    }
 
     /// Whether the setup wizard has been finished; `RootView` switches on it.
     var hasCompletedSetup: Bool {
@@ -118,6 +139,7 @@ final class AppModel {
         let cache = DiskCache(directory: DiskCache.defaultDirectory)
         let http = URLSessionHTTPClient(cache: cache)
         let embedder = NLContextualEmbedder()
+        AppModel.dropMachineWrittenModels(defaults: defaults)
 
         self.defaults = defaults
         // A database that had to be moved aside is empty now; run setup again rather than
@@ -129,9 +151,13 @@ final class AppModel {
         self.cache = cache
         self.embedder = embedder
         self.searchBackend = AppModel.makeSearchBackend(defaults: defaults, client: http)
-        self.searchBackendId = defaults.string(forKey: Keys.searchBackend) ?? "duckduckgo"
+        self.searchBackendId = defaults.string(forKey: Keys.searchBackend) ?? AppModel.webBackendId
         self.searchPoolSize = AppModel.poolSize(defaults: defaults)
         self.scanMode = defaults.string(forKey: Keys.scanMode).flatMap(ScanMode.init(rawValue:)) ?? .quick
+        self.searchHealth = SearchHealthStore(defaults: defaults, client: http)
+        // On until the user says otherwise: the second engine is the free one, so a thorough
+        // run costs no more money than it did and gains a second opinion (§3.2).
+        self.secondOpinionWanted = defaults.object(forKey: Keys.secondOpinion) as? Bool ?? true
         self.setupCompleted = defaults.bool(forKey: Keys.hasCompletedSetup)
         self.providerId = defaults.string(forKey: Keys.selectedProviderId)
         // Off until the user says otherwise: a missing key means a cloud provider has never
@@ -298,6 +324,9 @@ final class AppModel {
         defaults.removeObject(forKey: Keys.scanMode)
         defaults.removeObject(forKey: Keys.hasCompletedSetup)
         defaults.removeObject(forKey: Keys.shareSignals)
+        defaults.removeObject(forKey: Keys.secondOpinion)
+        // Which engines were tried, and how they answered, is part of what Ties put here.
+        searchHealth.clear()
         // The source toggles are part of "everything" too: a fresh start should not remember
         // which of the user's chats and mail Ties was allowed to read.
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("sources.") {
@@ -309,9 +338,10 @@ final class AppModel {
         LookupSettings.clear(defaults)
 
         signalsShared = false
+        secondOpinionWanted = true
         smartLists = []
         providerId = nil
-        searchBackendId = "duckduckgo"
+        searchBackendId = AppModel.webBackendId
         searchPoolSize = AppModel.defaultPoolSize
         scanMode = .quick
         searchBackend = AppModel.makeSearchBackend(defaults: defaults, client: http)
@@ -326,18 +356,34 @@ final class AppModel {
     /// Builds the selected provider from its catalogue spec, saved config, Keychain key, and
     /// last detection. A CLI provider with no detection yet throws `.notInstalled` rather
     /// than shelling out to a path we never found.
-    func makeProvider() throws -> any AIProvider {
+    ///
+    /// `role` picks which of that provider's models runs the job — the small one for the easy,
+    /// frequent calls, the larger one for the calls that need reasoning. It defaults to `.deep`
+    /// so a caller with no opinion gets the model Ties always used.
+    ///
+    /// With "Use a smaller model where it's easy" switched off, every role resolves to `.deep`:
+    /// somebody who asked for one model, the good one, means it for the query expander and the
+    /// smart lists as well, not only for the people being written up.
+    func makeProvider(role: ProviderRole = .deep) throws -> any AIProvider {
         guard let id = selectedProviderId, let spec = ProviderCatalog.spec(id) else {
             throw ProviderError.unavailable("No AI provider is selected")
         }
+        let config = providerConfig(for: id)
         return try ProviderFactory.make(
             spec: spec,
-            config: providerConfig(for: id),
+            config: config,
             apiKey: Keychain.get(account: id),
             detected: detections[id] ?? .available(""),
             client: http,
-            apple: { AppModel.appleProvider() }
+            apple: { AppModel.appleProvider() },
+            role: (config?.routing ?? true) ? role : .deep
         )
+    }
+
+    /// Whether easy people go to the fast model. Stored per provider, and `nil` — a config
+    /// written before routing existed, or one that has never been touched — means on.
+    var routesEasyPeopleToFastModel: Bool {
+        selectedProviderId.flatMap { providerConfig(for: $0)?.routing } ?? true
     }
 
     /// The full probe set, each one configured with whatever optional key the user has saved
@@ -347,12 +393,26 @@ final class AppModel {
     /// `mode` defaults to the saved one; it is a parameter at all so a caller with a mode in
     /// hand — a screen that has just been switched — doesn't have to write it to
     /// `UserDefaults` first and read it back.
+    ///
+    /// Two things are handed the free engine as well as the chosen one. `searchFallback` is
+    /// where the run continues if the chosen engine refuses the key three times — and it is
+    /// deliberately `nil` when the web views are already what is searching, because falling
+    /// back from DuckDuckGo to DuckDuckGo would announce a recovery that hasn't happened; the
+    /// scanner then says the run skips the web instead. And on a thorough run with the second
+    /// opinion on, the search probe asks both at once and merges the two answers (§3.2).
     func makeScanner(mode: ScanMode? = nil) -> ResearchScanner {
         let mode = mode ?? scanMode
+        let fallback = usesWebSearchPool ? nil : AppModel.makeWebPool(defaults: defaults)
+
+        var searchWith = searchBackend
+        if mode == .thorough, secondOpinion, let fallback {
+            searchWith = FanOutSearchBackend(primary: searchBackend, secondary: fallback)
+        }
+
         var probes: [any Probe] = [
             GravatarProbe(apiKey: Keychain.get(account: "gravatar")),
             GitHubProbe(token: Keychain.get(account: "github")),
-            SearchProbe(backend: searchBackend, mode: mode),
+            SearchProbe(backend: searchWith, mode: mode),
         ]
         if let dataset = try? WMNDataset.bundled() {
             probes.append(UsernameProbe(
@@ -362,7 +422,14 @@ final class AppModel {
             ))
         }
         probes.append(PageFetchProbe(maxPages: mode.pagesFetched))
-        return ResearchScanner(store: store, probes: probes, client: http, mode: mode, concurrency: scanConcurrency)
+        return ResearchScanner(
+            store: store,
+            probes: probes,
+            client: http,
+            mode: mode,
+            concurrency: scanConcurrency,
+            searchFallback: fallback
+        )
     }
 
     /// How many people are researched at once.
@@ -397,8 +464,24 @@ final class AppModel {
 
     /// The extractor, fact-checking by default (§7.6): a second pass costs one more call per
     /// person and is what puts the dotted underline under a claim the sources don't back.
+    ///
+    /// Two providers, one per role: an easy person goes to the fast model, a hard one to the
+    /// smart one, and a fast answer that turns out wrong is retried on the smart one. With
+    /// routing off both roles are the *same instance* of the deep provider, which is what tells
+    /// the extractor there is nothing bigger to escalate to — a second instance of the same
+    /// model would have it asking the same question twice.
     func makeExtractor(factCheck: Bool = true) throws -> Extractor {
-        Extractor(store: store, provider: try makeProvider(), embedder: embedder, factCheck: factCheck)
+        let deep = try makeProvider(role: .deep)
+        guard routesEasyPeopleToFastModel else {
+            return Extractor(store: store, provider: deep, embedder: embedder, factCheck: factCheck)
+        }
+        return Extractor(
+            store: store,
+            fast: try makeProvider(role: .fast),
+            deep: deep,
+            embedder: embedder,
+            factCheck: factCheck
+        )
     }
 
     // MARK: - AI features
@@ -424,20 +507,27 @@ final class AppModel {
 
     private var signalsShared: Bool
 
+    /// The judge runs only where the scorer already failed to settle an identity, so by
+    /// construction every call it makes is a hard one: `.deep`, always.
     func makeJudge() throws -> CandidateJudge {
-        CandidateJudge(store: store, provider: try makeProvider(), shareSignals: shareSignals)
+        CandidateJudge(store: store, provider: try makeProvider(role: .deep), shareSignals: shareSignals)
     }
 
+    /// Naming a group of people who already have profiles is a labelling job, not a reasoning
+    /// one.
     func makeSmartListBuilder() throws -> SmartListBuilder {
-        SmartListBuilder(store: store, provider: try makeProvider())
+        SmartListBuilder(store: store, provider: try makeProvider(role: .fast))
     }
 
+    /// A thesaurus with a schema, run on every question typed into the search field — the
+    /// clearest case in the app for the small model.
     func makeExpander() throws -> QueryExpander {
-        QueryExpander(provider: try makeProvider())
+        QueryExpander(provider: try makeProvider(role: .fast))
     }
 
+    /// A message the user asked for and will send under their own name: worth the better model.
     func makeDrafter() throws -> MessageDrafter {
-        MessageDrafter(provider: try makeProvider(), shareSignals: shareSignals)
+        MessageDrafter(provider: try makeProvider(role: .deep), shareSignals: shareSignals)
     }
 
     /// Re-reads the saved smart lists. Cheap enough for any screen that shows them to call on
@@ -488,6 +578,47 @@ final class AppModel {
     func setProviderConfig(_ config: ProviderConfig) {
         guard let data = try? JSONEncoder().encode(config) else { return }
         defaults.set(data, forKey: Keys.providerConfigPrefix + config.id)
+    }
+
+    /// Clears `ProviderConfig.model` from every saved config that nobody typed it into.
+    ///
+    /// Until roles existed, the provider fields wrote the catalogue's own default model into
+    /// each provider's config whenever it was selected — including for the providers whose
+    /// Model field is never shown, which is all of them except a local server and a custom
+    /// endpoint. That copy outranks `spec.defaultFastModel` for both roles, so every install
+    /// that has been through setup would resolve `.fast` and `.deep` to the same model and
+    /// routing would do nothing at all, silently, until the user happened to open Settings.
+    ///
+    /// Run at launch, before anything reads a config — and **once**, which is what the flag is
+    /// for. This is an unconditional delete keyed on a question the *interface* answers today:
+    /// which providers offer a Model field. It is right for every config that can exist now,
+    /// because nothing else writes one and the field is shown nowhere else. But the day a Model
+    /// field is offered for a cloud provider, a value somebody typed would be erased at the next
+    /// launch with nothing to show for it. A migration that has already done its work has no
+    /// business still running, so it stops.
+    ///
+    /// Within the one run it is still idempotent and narrow: a config for a provider that isn't
+    /// in the catalogue, or one whose Model field the user can actually see, is left exactly as
+    /// it is.
+    private static func dropMachineWrittenModels(defaults: UserDefaults) {
+        guard !defaults.bool(forKey: Keys.migratedProviderModels) else { return }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Keys.providerConfigPrefix) {
+            let id = String(key.dropFirst(Keys.providerConfigPrefix.count))
+            guard let spec = ProviderCatalog.spec(id), spec.tier != .local, spec.tier != .custom else { continue }
+            guard let data = defaults.data(forKey: key),
+                  var config = try? JSONDecoder().decode(ProviderConfig.self, from: data),
+                  config.model != nil
+            else { continue }
+            config.model = nil
+            guard let migrated = try? JSONEncoder().encode(config) else { continue }
+            defaults.set(migrated, forKey: key)
+        }
+        // Written last, so the flag means "the sweep finished" rather than "the sweep started".
+        // The preferences daemon outlives this process, so a flag set first would survive a crash
+        // mid-loop and skip every config the loop had not reached yet — leaving routing quietly
+        // dead for exactly the providers this exists to fix. The loop is idempotent, so the worst
+        // a repeat costs is one more pass over a handful of keys.
+        defaults.set(true, forKey: Keys.migratedProviderModels)
     }
 
     // MARK: - Apple Intelligence
@@ -554,24 +685,39 @@ final class AppModel {
 
     /// A pool of hidden web views unless the user picked an API-key backend and actually has a
     /// key for it.
+    private static func makeSearchBackend(defaults: UserDefaults, client: any HTTPClient) -> any SearchBackend {
+        let id = defaults.string(forKey: Keys.searchBackend) ?? webBackendId
+        return makeBackend(for: id, defaults: defaults, client: client) ?? makeWebPool(defaults: defaults)
+    }
+
+    /// One engine, built from what is saved for it, or `nil` when it needs a key and there
+    /// isn't one. Separate from `makeSearchBackend` because two other things need an engine
+    /// that isn't the chosen one: the Test button, which builds whichever engine's key is being
+    /// tested, and `makeScanner`, which builds the free one to fall back to.
+    ///
+    /// An unknown id is nobody's engine, so it gets nothing rather than quietly becoming
+    /// DuckDuckGo — the caller that wants that fallback asks for it in as many words.
+    static func makeBackend(for id: String, defaults: UserDefaults, client: any HTTPClient) -> (any SearchBackend)? {
+        switch id {
+        case "tavily":
+            guard let key = Keychain.get(account: "tavily"), !key.isEmpty else { return nil }
+            return TavilySearchBackend(apiKey: key, client: client)
+        case "exa":
+            guard let key = Keychain.get(account: "exa"), !key.isEmpty else { return nil }
+            return ExaSearchBackend(apiKey: key, client: client)
+        case webBackendId, poolBackendId:
+            return makeWebPool(defaults: defaults)
+        default:
+            return nil
+        }
+    }
+
+    /// The engine that needs no key: a fresh pool of hidden web views.
     ///
     /// The workers are built here rather than in `TiesCore` because a `WKWebView` is the app's
     /// to own; the pool itself knows nothing about WebKit, only that it has N things that can
     /// answer a query and a list of engines to move them onto when one hits a bot wall.
-    private static func makeSearchBackend(defaults: UserDefaults, client: any HTTPClient) -> any SearchBackend {
-        switch defaults.string(forKey: Keys.searchBackend) {
-        case "tavily":
-            if let key = Keychain.get(account: "tavily"), !key.isEmpty {
-                return TavilySearchBackend(apiKey: key, client: client)
-            }
-        case "exa":
-            if let key = Keychain.get(account: "exa"), !key.isEmpty {
-                return ExaSearchBackend(apiKey: key, client: client)
-            }
-        default:
-            break
-        }
-
+    static func makeWebPool(defaults: UserDefaults) -> SearchPool {
         let engines = SearchEngine.enabledEngines
         let first = engines.first ?? .duckduckgo
         let workers = (0..<poolSize(defaults: defaults)).map { _ in WebKitSearchBackend(engine: first) }

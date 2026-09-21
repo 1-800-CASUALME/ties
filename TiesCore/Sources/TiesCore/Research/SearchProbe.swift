@@ -158,5 +158,9 @@ public struct SearchProbe: Probe {
 extension SearchProbe {
     /// Which backend this probe asks. The backend itself stays private; only its id escapes,
     /// because a notice about a refused key has to name the engine the user pasted one for.
+    ///
+    /// A backend that wraps others answers with the id of the one whose failures it passes on
+    /// — `FanOutSearchBackend` reports its primary — so this stays the name of the engine the
+    /// user can actually go and fix, however the query was really sent.
     public var backendId: String { backend.id }
 }

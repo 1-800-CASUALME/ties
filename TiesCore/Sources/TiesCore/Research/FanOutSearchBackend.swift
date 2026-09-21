@@ -16,7 +16,15 @@ import Foundation
 /// It is a `SearchBackend` itself, so `SearchProbe`, `Scanner` and everything downstream stay
 /// exactly as they are — the same trick `SearchPool` plays.
 public struct FanOutSearchBackend: SearchBackend {
-    public let id = "fanout"
+    /// The chosen engine's id, rather than an id of this backend's own.
+    ///
+    /// Only the primary's failures escape `search(_:)`, so the primary is who any report about
+    /// this backend is really about. An id of its own made the one sentence that matters read
+    /// *"two engines refused your key. Continuing with DuckDuckGo."*: it named no engine the
+    /// user could go and fix, and it credited the refusal to the free engine, which has no key
+    /// to refuse and was already being asked. A second opinion is how the chosen engine is
+    /// asked, not another engine to blame.
+    public var id: String { primary.id }
 
     /// The engine the user chose. Its failures are the ones the caller hears about.
     private let primary: any SearchBackend
