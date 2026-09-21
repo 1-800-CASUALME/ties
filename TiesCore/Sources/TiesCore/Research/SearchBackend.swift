@@ -39,15 +39,18 @@ extension SearchBackendError {
 }
 
 /// The name to show a person for a backend id. The ids are internal — "pool" is the web-view
-/// pool, which is DuckDuckGo as far as anyone reading a banner is concerned, and "fanout" is
-/// two backends at once — so the translation lives in one place rather than in every caption.
+/// pool, which is DuckDuckGo as far as anyone reading a banner is concerned — so the translation
+/// lives in one place rather than in every caption.
+///
+/// Every id that arrives here names one engine, and there is deliberately no entry for a
+/// fan-out: `FanOutSearchBackend` reports its primary's id exactly so that a banner about a
+/// refused key names the engine whose key it is, which is the only part of it anyone can act on.
 public enum SearchBackendName {
     public static func display(_ id: String) -> String {
         switch id {
         case "tavily": return "Tavily"
         case "exa": return "Exa"
         case "duckduckgo", "pool": return "DuckDuckGo"
-        case "fanout": return "two engines"
         default: return id.capitalized
         }
     }

@@ -24,6 +24,8 @@ final class AppModel {
         static let providerConfigPrefix = "providerConfig."
         static let shareSignals = "ai.shareSignals"
         static let secondOpinion = "search.secondOpinion"
+        /// Set once `dropMachineWrittenModels` has run. See it for why it must not run twice.
+        static let migratedProviderModels = "migratedProviderModels"
     }
 
     let store: Store
@@ -586,10 +588,20 @@ final class AppModel {
     /// that has been through setup would resolve `.fast` and `.deep` to the same model and
     /// routing would do nothing at all, silently, until the user happened to open Settings.
     ///
-    /// Run at launch, before anything reads a config. Idempotent: once the copy is gone there
-    /// is nothing left to drop, and a config for a provider that isn't in the catalogue, or one
-    /// whose Model field the user can actually see, is left exactly as it is.
+    /// Run at launch, before anything reads a config — and **once**, which is what the flag is
+    /// for. This is an unconditional delete keyed on a question the *interface* answers today:
+    /// which providers offer a Model field. It is right for every config that can exist now,
+    /// because nothing else writes one and the field is shown nowhere else. But the day a Model
+    /// field is offered for a cloud provider, a value somebody typed would be erased at the next
+    /// launch with nothing to show for it. A migration that has already done its work has no
+    /// business still running, so it stops.
+    ///
+    /// Within the one run it is still idempotent and narrow: a config for a provider that isn't
+    /// in the catalogue, or one whose Model field the user can actually see, is left exactly as
+    /// it is.
     private static func dropMachineWrittenModels(defaults: UserDefaults) {
+        guard !defaults.bool(forKey: Keys.migratedProviderModels) else { return }
+        defaults.set(true, forKey: Keys.migratedProviderModels)
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Keys.providerConfigPrefix) {
             let id = String(key.dropFirst(Keys.providerConfigPrefix.count))
             guard let spec = ProviderCatalog.spec(id), spec.tier != .local, spec.tier != .custom else { continue }

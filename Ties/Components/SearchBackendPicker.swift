@@ -138,9 +138,13 @@ struct KeyTestRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button("Test") {
-                // Tracked, so a test still in flight when the sheet is dismissed — or when the
-                // database is emptied — is cancelled with everything else rather than living on
-                // to write a verdict about an engine nobody is looking at.
+                // Dismissing the sheet does not stop this: nothing here holds the task, and one
+                // query is not worth a view that owns a handle to it. It runs to the end and the
+                // store decides what to do with the answer — a verdict from before the key was
+                // edited is dropped by `SearchHealthLedger`, and a row whose engine nobody is
+                // looking at any more is simply a row.
+                // What `track` buys is the other end: "Delete Everything" cancels every tracked
+                // task, so a query outliving the deletion cannot write a verdict after it.
                 model.track { await model.searchHealth.test(choice.id) }
             }
             .disabled(!hasKey || testing)

@@ -363,10 +363,18 @@ struct PersonDetailView: View {
         return profile.model ?? profile.providerId
     }
 
-    /// Re-reads the model a redo would run on. Cached rather than computed in `body`: it
-    /// decodes the provider's config out of `UserDefaults`, and `body` runs on every progress
-    /// event of a refresh — dozens of times a minute for an answer that changes when the user
-    /// changes provider and at no other time.
+    /// Re-reads the model a redo would run on. Cached rather than computed in `body`: it decodes
+    /// the provider's config out of `UserDefaults`, and `body` runs on every progress event of a
+    /// refresh — dozens of times a minute, for an answer that almost never changes.
+    ///
+    /// Almost. It is re-read when this view loads a person and when the provider changes, and
+    /// those are the two moments it is observable from here — but editing the Smart model field
+    /// in Settings › AI changes it too, and `providerConfig` is `UserDefaults`, which nothing
+    /// observes. So between such an edit and the next person, this can be one model stale, and
+    /// the only thing that turns on it is whether "Redo with the smart model" is offered: it can
+    /// be shown for a profile the new smart model wrote, or hidden for one it didn't. Pressing it
+    /// still runs whatever is stored at that moment, so the redo itself is never wrong — and
+    /// making it exact would mean a change token on `AppModel` for a button's visibility.
     private func readSmartModel() {
         guard let spec = model.selectedProviderId.flatMap(ProviderCatalog.spec) else {
             smartModel = nil

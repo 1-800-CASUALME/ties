@@ -52,6 +52,17 @@ struct ProviderFields: View {
     @State private var apiKey = ""
     @State private var baseURL = ""
     @State private var modelName = ""
+    /// The Model field as this view last knew it, so `followModelField` can tell a value the
+    /// user typed from the one `loadFields` put there.
+    ///
+    /// `.onChange(of: modelName)` cannot: it reports the *previous state*, which on first
+    /// appearance and on every provider switch is the empty initial value, so every load looks
+    /// like the user having cleared the field and retyped it — and a role field would follow
+    /// away from a stored override that happened to match what an empty Model resolves to. A
+    /// `loading` flag cleared in `loadFields` would not do either: `onChange` runs at the next
+    /// view update rather than at the assignment, and does not run at all when the loaded value
+    /// happens to equal what was already there, which would leave the flag stuck on.
+    @State private var loadedModelName = ""
     /// Whether easy people go to the smaller model. On unless the saved config says otherwise,
     /// which is also what a config written before routing existed means.
     @State private var routing = true
@@ -91,8 +102,8 @@ struct ProviderFields: View {
         .onChange(of: spec.id, initial: true) { loadFields() }
         .onChange(of: apiKey) { _, key in saveAPIKey(key) }
         .onChange(of: baseURL) { saveConfig() }
-        .onChange(of: modelName) { previous, current in
-            followModelField(from: previous, to: current)
+        .onChange(of: modelName) { _, current in
+            followModelField(to: current)
             saveConfig()
         }
         .onChange(of: routing) { saveConfig() }
@@ -132,16 +143,18 @@ struct ProviderFields: View {
     ///
     /// Three transports take no model: Apple Intelligence is the one model on this Mac, and the
     /// Codex and Gemini CLIs run whatever they were configured with outside Ties. Past those,
-    /// the question is whether there is a second model to route *to*: one the catalogue names,
-    /// or one the user types. Nine paid-cloud entries have neither — both fields would prefill
-    /// with the same model and the switch would change nothing — so they show no rows either, on
-    /// the same argument.
+    /// the question is whether there is a second model to route *to*: one the catalogue names
+    /// that is a *different* model from the deep one, or one the user types. Entries with
+    /// neither — nine paid-cloud ones name no fast model at all, and Mistral names the same
+    /// string twice — would prefill both fields with the same model, so the switch and the two
+    /// fields would be three controls that change nothing, and they show no rows.
     private var canRoute: Bool {
         switch spec.transport {
         case .appleFoundation, .codexCLI, .geminiCLI:
             return false
         case .openAIChat, .anthropic, .claudeCLI:
-            return spec.defaultFastModel != nil || showsModelField
+            if let fast = spec.defaultFastModel, fast != spec.defaultModel { return true }
+            return showsModelField
         }
     }
 
@@ -157,6 +170,7 @@ struct ProviderFields: View {
         apiKey = Keychain.get(account: spec.id) ?? ""
         baseURL = config?.baseURL ?? spec.defaultBaseURL ?? ""
         modelName = config?.model ?? spec.defaultModel ?? ""
+        loadedModelName = modelName
         routing = config?.routing ?? true
         // A stored role model is one somebody typed (see `saveConfig`); anything else follows
         // from the Model field and the catalogue.
@@ -184,7 +198,17 @@ struct ProviderFields: View {
     /// Keeps a role field in step with the Model field it was showing. A field the user has
     /// typed something else into is theirs and stays put; one that was simply echoing the
     /// single model follows it, so editing Model moves both roles with it.
-    private func followModelField(from previous: String, to current: String) {
+    ///
+    /// Only a real edit moves anything. `loadFields` assigns the Model field too, and following
+    /// *that* would drop a stored override the moment Settings was opened: on Ollama with Model
+    /// `qwen3` and Fast `llama3.2`, the load transition reads as a change away from the empty
+    /// initial value, whose fast role resolves to the catalogue's `llama3.2` — so the field
+    /// would look like a baseline, follow to `qwen3`, and be erased from the config by the
+    /// `saveConfig` that follows.
+    private func followModelField(to current: String) {
+        let previous = loadedModelName
+        loadedModelName = current
+        guard previous != current else { return }
         if fastModel == (roleDefault(.fast, model: previous) ?? "") {
             fastModel = roleDefault(.fast, model: current) ?? ""
         }
