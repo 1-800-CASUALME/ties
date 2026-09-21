@@ -601,7 +601,6 @@ final class AppModel {
     /// it is.
     private static func dropMachineWrittenModels(defaults: UserDefaults) {
         guard !defaults.bool(forKey: Keys.migratedProviderModels) else { return }
-        defaults.set(true, forKey: Keys.migratedProviderModels)
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Keys.providerConfigPrefix) {
             let id = String(key.dropFirst(Keys.providerConfigPrefix.count))
             guard let spec = ProviderCatalog.spec(id), spec.tier != .local, spec.tier != .custom else { continue }
@@ -613,6 +612,12 @@ final class AppModel {
             guard let migrated = try? JSONEncoder().encode(config) else { continue }
             defaults.set(migrated, forKey: key)
         }
+        // Written last, so the flag means "the sweep finished" rather than "the sweep started".
+        // The preferences daemon outlives this process, so a flag set first would survive a crash
+        // mid-loop and skip every config the loop had not reached yet — leaving routing quietly
+        // dead for exactly the providers this exists to fix. The loop is idempotent, so the worst
+        // a repeat costs is one more pass over a handful of keys.
+        defaults.set(true, forKey: Keys.migratedProviderModels)
     }
 
     // MARK: - Apple Intelligence
