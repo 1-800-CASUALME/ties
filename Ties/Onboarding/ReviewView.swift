@@ -477,10 +477,20 @@ struct ReviewView: View {
         guard rerunTasks[personId] == nil else { return }
         rerunning.insert(personId)
         let scanner = model.makeScanner()
+        let healthGeneration = model.searchHealth.generation
         rerunTasks[personId] = Task {
-            for await _ in await scanner.run(personIds: [personId]) {}
+            var refusal: KeyRefusal?
+            for await event in await scanner.run(personIds: [personId]) {
+                refusal = event.keyRefusal ?? refusal
+            }
             rerunTasks[personId] = nil
             rerunning.remove(personId)
+            // The rerun went to the free engine if the key was refused; the engine's dot and
+            // Settings › Research are where that is kept, so it is not lost with this row.
+            if let refusal {
+                model.searchHealth.note(refusal, startedAt: healthGeneration)
+                errorMessage = refusal.notice + " Fix the key in Settings › Research."
+            }
             guard !Task.isCancelled else { return }
             load()
         }

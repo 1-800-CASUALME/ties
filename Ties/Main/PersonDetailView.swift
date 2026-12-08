@@ -561,19 +561,29 @@ struct PersonDetailView: View {
 
         let scanner = model.makeScanner()
         let personId = person.id
+        let healthGeneration = model.searchHealth.generation
         refreshTask = model.track {
+            var refusal: KeyRefusal?
             for await event in await scanner.run(personIds: [personId]) {
                 guard !Task.isCancelled else {
                     await scanner.cancel()
                     break
                 }
                 progress = event
+                refusal = event.keyRefusal ?? refusal
             }
 
             guard !Task.isCancelled else {
                 refreshing = false
                 progress = nil
                 return
+            }
+
+            // A refresh on a refused key still finishes — the search went to the free engine —
+            // but it says so, here and as the engine's red dot, rather than passing for a
+            // refresh the web took part in on the user's own key.
+            if let refusal {
+                model.searchHealth.note(refusal, startedAt: healthGeneration)
             }
 
             do {
@@ -591,6 +601,9 @@ struct PersonDetailView: View {
 
             refreshing = false
             progress = nil
+            if let refusal, errorMessage == nil {
+                errorMessage = refusal.notice + " Fix the key in Settings › Research."
+            }
             guard !Task.isCancelled else { return }
             load()
             onChanged()

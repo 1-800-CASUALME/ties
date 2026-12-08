@@ -135,3 +135,103 @@ struct NamedBackend: SearchBackend {
     #expect(ledger.store(.working(results: 9, seconds: 0.1), for: "tavily", startedAt: secondTest) == nil)
     #expect(ledger.health(for: "tavily") == nil)
 }
+
+/// Answers nothing and remembers every query, so a test can ask who was actually searched.
+final class RecordingBackend: SearchBackend, @unchecked Sendable {
+    let id: String
+    private let lock = NSLock()
+    private var seen: [String] = []
+    init(id: String) { self.id = id }
+    var queries: [String] { lock.withLock { seen } }
+    func search(_ query: String) async throws -> [SearchHit] {
+        lock.withLock { seen.append(query) }
+        return []
+    }
+}
+
+/// Issue #4 as it was filed: the people searched before the third refusal used to be marked
+/// done with nothing from the web, because the swap to the free engine only helped whoever
+/// started after it. Every one of them is searched on the fallback now.
+@Test func thePeopleBeforeTheThirdRefusalAreSearchedOnTheFallbackToo() async throws {
+    let store = try Store.inMemory()
+    let people = (0..<5).map { Person(givenName: "P\($0)", familyName: "Test", organization: "Acme") }
+    try store.upsertPeople(people, channels: [])
+    let refused = FailingBackend(id: "tavily", error: SearchBackendError.unauthorized)
+    let fallback = RecordingBackend(id: "duckduckgo")
+    let scanner = Scanner(store: store, probes: [SearchProbe(backend: refused, mode: .quick)], client: FakeHTTP(), mode: .quick, concurrency: 1, searchFallback: fallback)
+    var last: ScanProgress?
+    for await p in await scanner.run(personIds: people.map(\.id)) { last = p }
+
+    for index in 0..<5 {
+        #expect(fallback.queries.contains { $0.contains("P\(index)") }, "P\(index) was never searched")
+    }
+    #expect(last?.finished == true)
+    #expect(last?.keyRefusal == KeyRefusal(engineId: "tavily", outOfCredit: false, fallbackId: "duckduckgo"))
+    #expect(try store.counts(kind: .scan)[.done] == 5)
+}
+
+/// Re-researching one person meets a refused key once — never three times — and that run must
+/// still end by saying which key, rather than reporting a refresh that quietly skipped the web.
+@Test func aOnePersonRunWithARefusedKeyStillSaysWhichKey() async throws {
+    let store = try Store.inMemory()
+    let sara = Person(givenName: "Sara", familyName: "Ahmed", organization: "Acme")
+    try store.upsertPeople([sara], channels: [])
+    let refused = FailingBackend(id: "exa", error: SearchBackendError.outOfCredit)
+    let scanner = Scanner(store: store, probes: [SearchProbe(backend: refused, mode: .quick)], client: FakeHTTP(), mode: .quick, concurrency: 1, searchFallback: NamedBackend(id: "duckduckgo"))
+    var last: ScanProgress?
+    for await p in await scanner.run(personIds: [sara.id]) { last = p }
+
+    let refusal = try #require(last?.keyRefusal)
+    #expect(refusal == KeyRefusal(engineId: "exa", outOfCredit: true, fallbackId: "duckduckgo"))
+    #expect(refusal.notice == "Exa says your key has no credit left. Searching DuckDuckGo instead.")
+    #expect(last?.notice == refusal.notice)
+}
+
+/// With no engine to fall back to, a person whose search was refused was researched on
+/// everything except the web. That is not done: it is failed, so the run after the key is
+/// fixed researches them again instead of skipping them as finished.
+@Test func withNowhereToFallBackARefusedPersonIsFailedNotDone() async throws {
+    let store = try Store.inMemory()
+    let people = (0..<2).map { Person(givenName: "P\($0)", familyName: "Test", organization: "Acme") }
+    try store.upsertPeople(people, channels: [])
+    let refused = FailingBackend(id: "tavily", error: SearchBackendError.unauthorized)
+    let scanner = Scanner(store: store, probes: [SearchProbe(backend: refused, mode: .quick)], client: FakeHTTP(), mode: .quick, concurrency: 1)
+    var last: ScanProgress?
+    for await p in await scanner.run(personIds: people.map(\.id)) { last = p }
+
+    #expect(try store.counts(kind: .scan)[.failed] == 2)
+    #expect(try store.counts(kind: .scan)[.done] == nil)
+    #expect(last?.keyRefusal == KeyRefusal(engineId: "tavily", outOfCredit: false, fallbackId: nil))
+    #expect(last?.notice == "Tavily refused your key. The rest of this run skips the web.")
+}
+
+/// A key that answers after a refusal or two was a hiccup — a rate limit wearing a 403 — and a
+/// run that ends on answers has nothing to own up to.
+@Test func aKeyThatAnswersAgainLeavesNoRefusalBehind() async throws {
+    let store = try Store.inMemory()
+    let people = (0..<3).map { Person(givenName: "P\($0)", familyName: "Test", organization: "Acme") }
+    try store.upsertPeople(people, channels: [])
+    let flaky = FlakyBackend(id: "tavily", failures: 1)
+    let scanner = Scanner(store: store, probes: [SearchProbe(backend: flaky, mode: .quick)], client: FakeHTTP(), mode: .quick, concurrency: 1, searchFallback: NamedBackend(id: "duckduckgo"))
+    var last: ScanProgress?
+    for await p in await scanner.run(personIds: people.map(\.id)) { last = p }
+    #expect(last?.keyRefusal == nil)
+    #expect(last?.notice == nil)
+}
+
+/// Refuses its first `failures` queries, then answers with nothing.
+final class FlakyBackend: SearchBackend, @unchecked Sendable {
+    let id: String
+    private let lock = NSLock()
+    private var remaining: Int
+    init(id: String, failures: Int) { self.id = id; self.remaining = failures }
+    func search(_ query: String) async throws -> [SearchHit] {
+        let refuse = lock.withLock { () -> Bool in
+            guard remaining > 0 else { return false }
+            remaining -= 1
+            return true
+        }
+        if refuse { throw SearchBackendError.unauthorized }
+        return []
+    }
+}

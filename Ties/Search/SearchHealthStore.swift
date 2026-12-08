@@ -85,6 +85,21 @@ final class SearchHealthStore {
         defaults.set(data, forKey: Self.defaultsPrefix + id)
     }
 
+    /// Where the ledger's clock stands, for a caller about to use an engine for real — a scan —
+    /// to hand back with what it learns, under the same rule a test's verdict answers to.
+    var generation: Int { ledger.generation }
+
+    /// Files what a scan learned the hard way: the engine refused the key, or had no credit
+    /// left on it. The same verdict the Test button would have reached, so the picker's dot
+    /// turns red and Settings › Research says "That key was refused." beside the field to fix.
+    /// Refused, like a test's, if the key changed or everything was deleted while the scan ran.
+    func note(_ refusal: KeyRefusal, startedAt generation: Int) {
+        let health: SearchHealth = refusal.outOfCredit ? .outOfCredit : .refused
+        guard let record = ledger.store(health, for: refusal.engineId, startedAt: generation),
+              let data = try? JSONEncoder().encode(record) else { return }
+        defaults.set(data, forKey: Self.defaultsPrefix + refusal.engineId)
+    }
+
     /// Drops what is known about one engine, and abandons any test of it in flight. Called when
     /// its key changes: the verdict was about the old key, and "that key was refused" sitting
     /// under a freshly pasted one is a lie the user has no way to argue with.

@@ -22,6 +22,7 @@ struct ScanView: View {
     @Environment(WizardState.self) private var state
 
     /// The selected contacts, in list order — also the order they are scanned in.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var people: [Person] = []
     /// The scan job state per person id, as of the last refresh.
     @State private var jobStates: [String: Job.State] = [:]
@@ -54,6 +55,13 @@ struct ScanView: View {
     @State private var restartRequested = false
     /// The engine the user picked that has no key yet, which the sheet is asking for.
     @State private var askingKeyFor: SearchBackendChoice?
+    /// The refusal a finished run ended on, which holds the wizard here instead of moving on:
+    /// a run on a refused key is not a success to slide past, and the next screen has no way
+    /// to say which key to fix.
+    @State private var finishedOnRefusal: KeyRefusal?
+    /// The user asked to move on ("Continue with partial results"), so a refusal is reported in
+    /// Settings, not by stopping them a second time.
+    @State private var userStopped = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -126,7 +134,7 @@ struct ScanView: View {
                 .animation(.snappy, value: done.isEmpty)
         }
         .padding(.top, 24)
-        .animation(.snappy, value: keyWasRefused)
+        .animation(reduceMotion ? nil : .snappy, value: keyWasRefused)
         .task { await scan() }
         .task { await waitForFirstEvent() }
         .sheet(item: $askingKeyFor) { choice in
@@ -146,32 +154,73 @@ struct ScanView: View {
         collecting ? state.collectProgress : state.scanProgress
     }
 
-    /// Whether the banner on screen is the one about a key the engine wouldn't take. Matched on
-    /// the words `Scanner.keyRefusedNotice` builds, which is the only notice the user can
-    /// actually do something about — and what they can do about it is in Settings, not here.
+    /// Whether the banner on screen is the one about a key the engine wouldn't take — the only
+    /// notice the user can actually do something about, and what they can do is in Settings.
     ///
     /// It asks the progress being *shown*, not the scan's: during the collection the caption is
     /// about Messages and Mail, and a Settings button parked under that sentence would look like
     /// it was about them.
     private var keyWasRefused: Bool {
-        shownProgress.notice?.contains("refused your key") == true
+        shownProgress.keyRefusal != nil || finishedOnRefusal != nil
     }
 
     /// The way out of the banner above: the key is in Settings › Research, beside the Test
     /// button that would have caught this before the run started. The engine menu at the top of
     /// this screen changes engine; only Settings can fix the key.
+    ///
+    /// Once the run has finished on a refusal it says what that cost, in a sentence, and waits
+    /// for Continue rather than moving on by itself.
+    @ViewBuilder
     private var keyRefusedAction: some View {
-        HStack(spacing: 8) {
-            Spacer()
-            SettingsLink {
-                Text("Settings…")
+        if let refusal = finishedOnRefusal {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(refusal.notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(Self.refusalExplanation(refusal))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer()
+                    SettingsLink {
+                        Text("Fix the Key…")
+                    }
+                    .help("Settings › Research, where the key and its Test button are")
+                    Button("Continue") { state.next() }
+                        .keyboardShortcut(.defaultAction)
+                }
             }
-            .controlSize(.small)
-            .help("Fix the key in Settings › Research")
+            .padding(12)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+            .transition(.opacity)
+        } else {
+            HStack(spacing: 8) {
+                Spacer()
+                SettingsLink {
+                    Text("Settings…")
+                }
+                .controlSize(.small)
+                .help("Fix the key in Settings › Research")
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+            .transition(.opacity)
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
-        .transition(.opacity)
+    }
+
+    /// What a refused key cost this run, said plainly: who was searched with what, and what
+    /// fixing the key changes.
+    static func refusalExplanation(_ refusal: KeyRefusal) -> String {
+        let problem = refusal.outOfCredit
+            ? "Add credit to your \(refusal.engine) account"
+            : "Check the \(refusal.engine) key for a typo or a stray space, or paste a new one"
+        guard let fallback = refusal.fallbackId.map(SearchBackendName.display) else {
+            return "Nobody was searched on the web. \(problem), then research again: the people it missed are still waiting."
+        }
+        return "Everyone was still searched, on \(fallback) instead, which is free but slower and finds less. \(problem) and Test it in Settings › Research; the next research uses it."
     }
 
     // MARK: - How deep, and which engine
@@ -232,7 +281,17 @@ struct ScanView: View {
     /// yet — the people already done were found with the old engine, and are done either way.
     private func switchTo(_ id: String) {
         model.setSearchBackend(id)
-        restartScan()
+        guard finishedOnRefusal != nil else {
+            restartScan()
+            return
+        }
+        // The run is already over, so there is no scanner to restart: a new engine means one
+        // more pass over whoever the refused one left failed, then the same decision as before.
+        finishedOnRefusal = nil
+        Task {
+            if !pendingOrder.isEmpty { await runUntilDone() }
+            finishRun()
+        }
     }
 
     /// Stops the scanner, which ends its stream; `runUntilDone()` then comes round with a fresh
@@ -307,7 +366,19 @@ struct ScanView: View {
 
         await runUntilDone()
 
-        guard !Task.isCancelled, state.step == .scan else { return }
+        guard !Task.isCancelled else { return }
+        finishRun()
+    }
+
+    /// Where a finished run goes next. A run that ended on a refused key waits here, saying which
+    /// key, instead of handing the user a Review screen that looks like the web answered —
+    /// unless they already chose to move on, in which case Settings carries the verdict.
+    private func finishRun() {
+        guard state.step == .scan else { return }
+        if let refusal = state.scanProgress.keyRefusal, !userStopped {
+            withAnimation(reduceMotion ? nil : .snappy) { finishedOnRefusal = refusal }
+            return
+        }
         state.next()
     }
 
@@ -360,11 +431,17 @@ struct ScanView: View {
             let scanner = model.makeScanner()
             state.scanner = scanner
             state.scanStartedAt = .now
+            let healthGeneration = model.searchHealth.generation
 
             for await progress in await scanner.run(personIds: pendingOrder) {
                 guard !Task.isCancelled else { return }
                 state.scanProgress = progress
                 refresh(progress)
+            }
+            // What the run learned about the key goes where the key is, so the engine's dot is
+            // red in every picker and Settings says so beside the field.
+            if let refusal = state.scanProgress.keyRefusal {
+                model.searchHealth.note(refusal, startedAt: healthGeneration)
             }
 
             // Cleared whether the run finished on its own or the user stopped it, so nothing
@@ -423,6 +500,7 @@ struct ScanView: View {
     /// Stops scheduling new people. Whoever is in flight still finishes, the stream then ends,
     /// and `scan()` moves the wizard on with whatever was found.
     private func stop() {
+        userStopped = true
         Task { await state.scanner?.cancel() }
     }
 
