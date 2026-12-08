@@ -21,8 +21,9 @@ struct ScanView: View {
     @Environment(AppModel.self) private var model
     @Environment(WizardState.self) private var state
 
-    /// The selected contacts, in list order — also the order they are scanned in.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The selected contacts, in list order — also the order they are scanned in.
     @State private var people: [Person] = []
     /// The scan job state per person id, as of the last refresh.
     @State private var jobStates: [String: Job.State] = [:]
@@ -124,14 +125,16 @@ struct ScanView: View {
             }
 
             // Kept in the layout from the start so the list doesn't jump when the first person
-            // finishes; there is simply nothing partial to continue with until then.
+            // finishes; there is simply nothing partial to continue with until then — nor once a
+            // run has finished on a refused key, when there is no run left to stop and the
+            // panel's own Continue is the way on.
             Button("Continue with partial results", action: stop)
                 .controlSize(.large)
                 .padding(.vertical, 16)
-                .opacity(done.isEmpty ? 0 : 1)
-                .disabled(done.isEmpty)
-                .accessibilityHidden(done.isEmpty)
-                .animation(.snappy, value: done.isEmpty)
+                .opacity(showsPartialContinue ? 1 : 0)
+                .disabled(!showsPartialContinue)
+                .accessibilityHidden(!showsPartialContinue)
+                .animation(reduceMotion ? nil : .snappy, value: showsPartialContinue)
         }
         .padding(.top, 24)
         .animation(reduceMotion ? nil : .snappy, value: keyWasRefused)
@@ -209,6 +212,10 @@ struct ScanView: View {
             .padding(.bottom, 8)
             .transition(.opacity)
         }
+    }
+
+    private var showsPartialContinue: Bool {
+        !done.isEmpty && finishedOnRefusal == nil
     }
 
     /// What a refused key cost this run, said plainly: who was searched with what, and what

@@ -10,6 +10,21 @@ whole list before tagging a release; walk the affected sections before opening a
       `defaults delete com.asim.ties` and
       `rm -rf ~/Library/Application\ Support/Ties` (this deletes the database — back it up first).
 - [ ] `make run` launches the app.
+- [ ] Never walk this list on a copy that still holds somebody's real address book unless that
+      somebody is you and you meant to.
+
+## Install
+
+- [ ] On a Mac with Xcode and Homebrew, the `curl … | bash` line in the README builds, installs
+      to `/Applications`, and its last lines say how the app was signed (your Apple Development
+      certificate, or ad-hoc) and that it is not notarized.
+- [ ] Run it again: it updates the cached source instead of cloning, and replaces the app.
+- [ ] With Ties running, it stops before replacing anything and says to quit Ties first.
+- [ ] `TIES_INSTALL_DIR="$HOME/Applications" make install` installs there instead.
+- [ ] The installed app opens with a double-click: no Gatekeeper dialog, because a build made on
+      this Mac carries no quarantine flag (`xattr -l /Applications/Ties.app` shows none).
+- [ ] Signed with an Apple Development certificate, a second `make install` keeps the Contacts
+      and Full Disk Access grants; ad-hoc, it asks again.
 
 ## Welcome
 
@@ -54,7 +69,14 @@ whole list before tagging a release; walk the affected sections before opening a
 
 ## Select
 
-- [ ] Rows are grouped under letter headers.
+- [ ] People are in four tiers — Close, Known, Silent, Thin — strongest tie first within each;
+      Close and Known are selected, Silent and Thin are off and collapsed.
+- [ ] Changing "talked in the last 90 days", or switching on "include people I've never talked
+      to", redraws the tiers live.
+- [ ] Two cards for the same person (same phone, same email, or same name and employer) show as
+      one row with a group chip; splitting the group shows them apart, and stays split.
+- [ ] The Research button counts what it will do, and with Lookup set up shows roughly how long
+      and how many lookups.
 - [ ] Contacts with a photo show it; the rest show a monogram.
 - [ ] Typing a name filters the list.
 - [ ] Typing digits (for example `0501`) filters by phone number.
@@ -71,12 +93,29 @@ Use 5–10 real contacts for this section.
 - [ ] Rows show a shimmering placeholder until that person is done, then a confidence pill.
 - [ ] **Continue with partial results** appears once at least one person has finished.
 
+**A refused key** — Settings › Research › Tavily (or Exa), with a key that is deliberately wrong:
+
+- [ ] **Test** beside the key says "That key was refused." and the engine's dot turns red. A key
+      pasted with a trailing space is refused the same way. A good key says "Working — N results".
+- [ ] Researching with the bad key anyway: within the first three people the banner reads
+      "Tavily refused your key. Searching DuckDuckGo instead.", with a **Settings…** button.
+- [ ] When the run ends the wizard does not move on. It shows the refusal, a sentence saying
+      everyone was still searched on DuckDuckGo, **Fix the Key…** and **Continue**.
+- [ ] The people researched before the banner appeared have web results too (their Review
+      popover lists pages a web search found), not only GitHub and Gravatar.
+- [ ] Picking Exa in the engine menu after that runs only for whoever was left failed, if anyone.
+- [ ] **Continue with partial results** during such a run moves on without stopping again.
+- [ ] Refreshing one person in the main window with the bad key finishes and then says the key
+      was refused; the dot in Settings is red.
+
 ## Review
 
 - [ ] Each row shows a confidence pill, and a "2" badge where there is more than one candidate.
 - [ ] The `info.circle` popover lists the pages found, with title, snippet and a working link.
 - [ ] The refresh button re-runs the scan for that person only.
 - [ ] People with at least one candidate are pre-selected for extraction.
+- [ ] The deck deals the unsure people one card at a time: → accepts, ← rejects, ↓ or space
+      skips to the end, ⌘Z undoes the last answer (up to ten), Escape closes the deck.
 
 ## Candidate picker
 
@@ -93,6 +132,12 @@ Use 5–10 real contacts for this section.
 - [ ] Apple Intelligence is pre-selected when it is available on this Mac, otherwise Gemini.
 - [ ] Entering a wrong Groq key and pressing Continue shows an inline error under the tile.
 - [ ] A valid key (or an available on-device/CLI provider) validates and advances.
+- [ ] Anthropic shows Fast `claude-haiku-5-5` and Smart `claude-sonnet-5-5`; the menu beside
+      Smart offers `claude-opus-5-5`, and choosing it fills the field.
+- [ ] Turning "Use a smaller model where it's easy" off leaves one field, **Model**, showing the
+      smart model.
+- [ ] OpenRouter shows a single **Model** field with its free model, and the menu offers
+      `openrouter/free`.
 
 ## Extract
 
@@ -249,6 +294,27 @@ two checks with a cloud provider.
 - [ ] With Apple Intelligence selected, the signals are used whatever the switch says, and no
       request leaves the Mac.
 
+**Fast and smart models** — with a cloud provider that has two, e.g. Anthropic:
+
+- [ ] A routed extraction of 10 people sends the easy ones to the fast model and the unsure ones
+      to the smart one: each person's detail view names the model that wrote their profile.
+- [ ] **Redo with the smart model** on a fast-model profile rewrites it, and the badge changes.
+- [ ] With an OpenAI key, extraction works on both `gpt-6-luna` and `gpt-6.2-sol` (they refuse
+      `temperature: 0`; Ties retries without it).
+- [ ] With an Anthropic key, extraction and the judge work on `claude-sonnet-5-5`,
+      `claude-haiku-5-5` and `claude-opus-5-5`.
+
+## Agents
+
+- [ ] Settings › Agents is off on a fresh install, and `ties-mcp` answers nothing while it is.
+- [ ] Switched on, **Copy config** gives a block that Claude Code accepts, and a question like
+      "who do I know in payments" comes back with people.
+- [ ] Each scope narrows what comes back: profiles only has no last-contact; everything adds
+      phone numbers and emails.
+- [ ] Revoking the token makes the next call fail; the log lists each question with a count of
+      people, never the people.
+- [ ] The app can keep researching while an agent reads.
+
 ## Add and edit
 
 - [ ] **+** (or ⌘N) creates a manual person, who then appears under **Manual**.
@@ -266,7 +332,13 @@ two checks with a cloud provider.
 
 ## Release build
 
-- [ ] `scripts/build-dmg.sh` produces `build/Ties.dmg`.
+- [ ] `scripts/build-dmg.sh` produces `build/Ties.dmg`, and its last lines say honestly how it was
+      signed and whether it was notarized.
 - [ ] The DMG mounts and shows Ties next to an Applications shortcut.
-- [ ] After dragging to Applications, the first launch needs right-click → Open (the build is
-      unsigned), and the app then opens normally.
+- [ ] Ad-hoc build, downloaded (or quarantined by hand with
+      `xattr -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" Ties.app`): the first
+      launch is blocked; `xattr -dr com.apple.quarantine /Applications/Ties.app` lets it open.
+- [ ] Developer ID build: `SIGNING_IDENTITY=… NOTARY_PROFILE=… REQUIRE_NOTARIZATION=1
+      scripts/build-dmg.sh` ends with `spctl` printing "accepted" and "source=Notarized
+      Developer ID" for the app and the DMG, and a downloaded copy opens with a double-click.
+- [ ] An Apple Development identity is refused by the script, with a pointer to `install.sh`.
