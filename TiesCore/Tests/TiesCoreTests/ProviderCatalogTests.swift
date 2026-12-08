@@ -37,7 +37,9 @@ import Foundation
     let result = await ProviderDetector.runShell("/bin/sleep 30", timeout: .milliseconds(200))
     let elapsed = clock.now - start
     #expect(result == nil)
-    #expect(elapsed < .seconds(4))  // generous: builds and parallel tests share this machine
+    // Half the sleep: proves the timeout fired, with room for a loaded CI runner or a build
+    // running beside the suite, which has pushed this past 7 s on its own.
+    #expect(elapsed < .seconds(15))
 }
 
 @Test func runShellHappyPath() async {

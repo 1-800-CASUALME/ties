@@ -442,7 +442,7 @@ final class BlockingWorker: SearchBackend, @unchecked Sendable {
     await #expect(throws: CancellationError.self) { try await task.value }
 
     // "Promptly" meaning nothing like the 25 s a real page load would have taken.
-    #expect(clock.now - start < .seconds(2))
+    #expect(clock.now - start < .seconds(10))
 }
 
 @Test func anAlreadyCancelledCallerNeverReachesAWorker() async throws {

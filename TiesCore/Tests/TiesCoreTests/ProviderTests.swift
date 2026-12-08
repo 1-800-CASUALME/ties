@@ -232,7 +232,9 @@ import Foundation
     await #expect(throws: ProviderError.self) {
         try await CLIRunner.run(executable: "/bin/sleep", arguments: ["37"], stdin: nil, timeout: 0.2)
     }
-    #expect(Date().timeIntervalSince(start) < 4)  // generous: builds and parallel tests share this machine
+    // Well under the 37 s sleep: proves the child was killed, not waited out, without
+    // failing when the whole suite shares a busy machine.
+    #expect(Date().timeIntervalSince(start) < 15)
 
     try await Task.sleep(for: .milliseconds(500))
     let survivors = try await CLIRunner.run(executable: "/usr/bin/pgrep", arguments: ["-f", "sleep 37"], stdin: nil)

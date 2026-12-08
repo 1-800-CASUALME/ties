@@ -284,7 +284,8 @@ private func peopleWithProfiles(_ store: Store, count: Int) throws -> [Person] {
     let clock = ContinuousClock()
     let started = clock.now
     #expect(try await expander.expand("taxes").isEmpty)
-    #expect(clock.now - started < .seconds(5))
+    // Half the provider's 30 s: the timeout answered, not the provider.
+    #expect(clock.now - started < .seconds(15))
     #expect(QueryExpander.defaultTimeout == .seconds(2))
 }
 
