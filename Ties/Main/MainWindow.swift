@@ -102,8 +102,8 @@ struct MainWindow: View {
         .frame(minWidth: 900, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom) { embedderBanner }
         // A banner that pushes the window's contents up is movement, so with Reduce Motion on
-        // it is a plain cross-fade instead of a spring.
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: model.embedderDegraded)
+        // it arrives without any, as everywhere else that animates on this setting.
+        .animation(reduceMotion ? nil : .snappy, value: model.embedderDegraded)
         .toolbar {
             ToolbarItem {
                 densityPicker

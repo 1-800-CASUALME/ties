@@ -103,10 +103,7 @@ struct ScanView: View {
             }
 
             if showsHint {
-                Label(
-                    "Researching starts with Gravatar, then GitHub, the web, username sites, and their pages.",
-                    systemImage: "info.circle"
-                )
+                Label(researchSteps, systemImage: "info.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -245,6 +242,16 @@ struct ScanView: View {
         restartRequested = true
         paused = false
         Task { await state.scanner?.cancel() }
+    }
+
+    /// The probes this run will actually use, in the order `AppModel.makeScanner` builds them.
+    /// Quick checks no username sites at all, so naming them would promise a step that is not
+    /// going to happen — and this hint is read by someone who is already wondering whether
+    /// anything is.
+    private var researchSteps: String {
+        model.scanMode.usernameSites > 0
+            ? "Researching starts with Gravatar, then GitHub, the web, username sites, and their pages."
+            : "Researching starts with Gravatar, then GitHub, the web, and the pages it finds."
     }
 
     /// Puts the hint up if the scanner hasn't said anything within three seconds, and leaves it

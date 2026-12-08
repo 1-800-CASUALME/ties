@@ -350,7 +350,7 @@ final class OverlapWorker: SearchBackend, @unchecked Sendable {
     #expect(SearchEngine.yahoo.destination(of: wrapped) == "https://www.linkedin.com/in/tim-cook-47522b6")
 }
 
-@Test func onlyTheEnginesThatPassedTheSpikeAreEnabled() {
+@Test func duckDuckGoIsTheOnlyEnabledEngineAndTheRestStayDefined() {
     // One engine is in the pool. Yahoo passed the spike and is still defined and still decodes
     // its redirectors, but scraping a second engine broke often enough not to be worth failing
     // over onto — so it sits with the three the spike itself turned down.

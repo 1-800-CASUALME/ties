@@ -50,7 +50,9 @@ struct ProviderGrid: View {
         .onChange(of: selectedId, initial: true) {
             if let selectedId, !Self.featuredIds.contains(selectedId) { showingMore = true }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: showingMore)
+        // Unfolding More pushes everything under it down the pane, so with Reduce Motion on it
+        // opens without the movement rather than with a gentler version of it (§6).
+        .animation(reduceMotion ? nil : .snappy, value: showingMore)
     }
 
     /// Everything that isn't featured, grouped by tier, with the tiers nobody is left in

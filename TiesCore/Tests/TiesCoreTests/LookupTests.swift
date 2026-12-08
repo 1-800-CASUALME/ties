@@ -331,6 +331,54 @@ private final class CountingProvider: LookupProvider, @unchecked Sendable {
     #expect(result.providerId == LookupCatalog.customId)
 }
 
+/// The one piece of the retirement path that decides whether a stranded endpoint can still be
+/// reached from the pane, tested against the keys a preferences file actually holds.
+///
+/// Deriving it from the saved endpoints rather than from the saved *choice* is the whole point:
+/// the choice moves on any tile tap, and the offer to copy an endpoint out of a row that has gone
+/// must not be withdrawn by a mis-tap — the endpoint is not deleted, but the way back to it is.
+@Test func aSavedEndpointForARowThatHasGoneIsFoundByItsKeyNotByTheChoice() {
+    let keys = [
+        "lookup.providerId",
+        "lookup.budget",
+        "lookup.customConfig",
+        "lookup.config.twilio",
+        "lookup.config.custom-lookup",
+        "lookup.config.getcontact",
+        "lookup.config.",
+        "providerConfig.openai",
+    ]
+    let prefix = "lookup.config."
+
+    // Only the one this build has no row for. The 0.2.1 `lookup.customConfig` key and the
+    // budget are not per-service endpoints and never claimed the prefix; a key with nothing
+    // after the prefix names nobody.
+    #expect(LookupCatalog.retiredIds(inKeys: keys, prefix: prefix) == ["getcontact"])
+
+    // Taking the offer is what ends it — not tapping near it.
+    #expect(LookupCatalog.retiredIds(inKeys: keys, prefix: prefix, adopted: ["getcontact"]).isEmpty)
+
+    // Two rows dropped at once strand two endpoints, and answering with one of them would hide
+    // the other for good. Sorted, so the pane lists them the same way twice running.
+    let two = keys + ["lookup.config.aservice"]
+    #expect(LookupCatalog.retiredIds(inKeys: two, prefix: prefix) == ["aservice", "getcontact"])
+    #expect(LookupCatalog.retiredIds(inKeys: two, prefix: prefix, adopted: ["getcontact"]) == ["aservice"])
+
+    // Nothing saved for anyone the catalogue has forgotten, nothing to say.
+    #expect(LookupCatalog.retiredIds(inKeys: ["lookup.config.twilio"], prefix: prefix).isEmpty)
+    #expect(LookupCatalog.retiredIds(inKeys: [], prefix: prefix).isEmpty)
+}
+
+/// A row leaves, its id stays — it is the key an endpoint and a Keychain secret were saved
+/// under. The pane names the service the way the user knew it rather than printing that key.
+@Test func aRetiredServiceIsStillNamedTheWayTheUserKnewIt() {
+    #expect(LookupCatalog.spec("getcontact") == nil)
+    #expect(LookupCatalog.displayName("getcontact") == "GetContact")
+    #expect(LookupCatalog.displayName(LookupCatalog.customId) == "Custom")
+    // Nothing to reach for: the id itself, rather than a guess at what it was called.
+    #expect(LookupCatalog.displayName("something-else") == "something-else")
+}
+
 @Test func everyCatalogueEntryHasAKeyFieldAndAnHonestLineAboutWhatItAnswers() {
     #expect(LookupCatalog.all.count >= 2)
     for spec in LookupCatalog.all {

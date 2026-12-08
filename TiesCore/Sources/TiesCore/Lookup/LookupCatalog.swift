@@ -140,6 +140,51 @@ public enum LookupCatalog {
         all.first { $0.id == id }
     }
 
+    // MARK: - Rows that have left
+
+    /// What a service was called after its row was dropped.
+    ///
+    /// An id is a storage key and outlives the row: an endpoint and a key saved under one are
+    /// still on the user's Mac after Ties stops listing it, and the pane that offers them back
+    /// should name the service the way the user knew it rather than print a catalogue id at
+    /// them. A tombstone only — there is no spec, no logo and nothing to call here.
+    public static let retiredNames: [String: String] = ["getcontact": "GetContact"]
+
+    /// The name to show for an id, whether or not this build still has a row for it.
+    public static func displayName(_ id: String) -> String {
+        spec(id)?.name ?? retiredNames[id] ?? id
+    }
+
+    /// The services named by saved per-service endpoint keys that this build has no row for.
+    ///
+    /// Kept here, and kept pure, because "does this build list that id" is the catalogue's
+    /// question and because this is the one piece of the retirement path that decides whether a
+    /// stranded endpoint can still be reached from the UI at all. Reading it off the saved keys
+    /// rather than off the saved *choice* is the point: the choice moves the moment any tile is
+    /// tapped, and an offer that went away on a mis-tap would take the way back with it.
+    ///
+    /// - Parameters:
+    ///   - keys: every key in the app's preferences, as stored.
+    ///   - prefix: the prefix those per-service endpoint keys carry.
+    ///   - adopted: ids whose endpoint has already been copied across, and which are therefore
+    ///     no longer waiting for anything.
+    /// - Returns: every match, sorted. Every one, because a build that drops two rows at once
+    ///   strands two endpoints and answering with one of them would hide the other for good;
+    ///   sorted, so the pane lists them the same way twice running.
+    public static func retiredIds(
+        inKeys keys: some Sequence<String>,
+        prefix: String,
+        adopted: Set<String> = []
+    ) -> [String] {
+        var ids: Set<String> = []
+        for key in keys where key.hasPrefix(prefix) {
+            let id = String(key.dropFirst(prefix.count))
+            guard !id.isEmpty, spec(id) == nil, !adopted.contains(id) else { continue }
+            ids.insert(id)
+        }
+        return ids.sorted()
+    }
+
     /// Keychain accounts, namespaced so a lookup key and an AI key of the same provider name
     /// can never collide.
     public static func identifierAccount(_ id: String) -> String { "lookup.\(id).identifier" }

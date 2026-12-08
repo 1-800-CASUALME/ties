@@ -32,17 +32,27 @@ enum LookupSettings {
         if let id { defaults.set(id, forKey: providerKey) } else { defaults.removeObject(forKey: providerKey) }
     }
 
-    // MARK: - A service the catalogue no longer has
+    // MARK: - Services the catalogue no longer has
 
-    /// The id still saved as the choice when this build's catalogue has no such service — a row
-    /// that was dropped while somebody was using it.
+    /// The retired services whose endpoint has already been copied across to Custom. A note
+    /// about the offer, not about the data: the endpoint itself is left exactly where it is.
+    static let adoptedRetiredKey = "lookup.retired.adopted"
+
+    /// The services this build's catalogue has no row for that still have an endpoint saved
+    /// under them — rows dropped while somebody was using them.
     ///
-    /// `selectedId` answers `nil` for one of these, which is the truth about what Ties can call
-    /// and not the truth about what the user set up. The pane asks this second question so it
-    /// can say what happened instead of drawing itself as though nothing had ever been chosen.
-    static func retiredId(_ defaults: UserDefaults = .standard) -> String? {
-        guard let id = defaults.string(forKey: providerKey), LookupCatalog.spec(id) == nil else { return nil }
-        return id
+    /// Read off the saved endpoints rather than off `lookup.providerId`, because the pointer is
+    /// not what is stranded. Tapping any tile moves the pointer, and deriving the notice from it
+    /// meant one tap — a mis-tap, or the obvious response to a notice that says Custom does the
+    /// same job and sits right above the Custom tile — withdrew the only offer to get a saved
+    /// endpoint back and left a terminal as the way to reach it. What was saved outlives the
+    /// choice, so what was saved is what is asked, and the offer stands until it is taken.
+    static func retiredIds(_ defaults: UserDefaults = .standard) -> [String] {
+        LookupCatalog.retiredIds(
+            inKeys: defaults.dictionaryRepresentation().keys,
+            prefix: configKeyPrefix,
+            adopted: Set(defaults.stringArray(forKey: adoptedRetiredKey) ?? [])
+        )
     }
 
     /// Whether this service still has anything of the user's on this Mac: an endpoint written
@@ -66,16 +76,26 @@ enum LookupSettings {
     ///
     /// The caller decides whether to ask first; `hasSavedSomething(for:)` on Custom is the
     /// question, because an endpoint typed there is exactly as much the user's as this one.
-    static func adoptRetired(_ id: String, _ defaults: UserDefaults = .standard) {
+    ///
+    /// - Throws: whatever the Keychain refused the key with. By then the endpoint has been
+    ///   copied and Custom is the choice — that much has happened and the caller should say so —
+    ///   but the adoption is deliberately not recorded, so the offer stays up and can be taken
+    ///   again. An endpoint that arrives without its key is the silent 401 this copy exists to
+    ///   prevent, and it must not pass for a success.
+    static func adoptRetired(_ id: String, _ defaults: UserDefaults = .standard) throws {
         let custom = LookupCatalog.customId
         if let endpoint = defaults.data(forKey: configKeyPrefix + id) {
             defaults.set(endpoint, forKey: configKeyPrefix + custom)
         }
+        setSelectedId(custom, defaults)
         if Keychain.get(account: LookupCatalog.secretAccount(custom))?.isEmpty != false,
            let key = Keychain.get(account: LookupCatalog.secretAccount(id)), !key.isEmpty {
-            try? Keychain.set(key, account: LookupCatalog.secretAccount(custom))
+            try Keychain.set(key, account: LookupCatalog.secretAccount(custom))
         }
-        setSelectedId(custom, defaults)
+        var adopted = defaults.stringArray(forKey: adoptedRetiredKey) ?? []
+        guard !adopted.contains(id) else { return }
+        adopted.append(id)
+        defaults.set(adopted, forKey: adoptedRetiredKey)
     }
 
     static func budget(_ defaults: UserDefaults = .standard) -> Int {
@@ -119,7 +139,8 @@ enum LookupSettings {
         guard let spec = LookupCatalog.spec(id) else { return nil }
         if spec.usesCustomEndpoint {
             let config = config(for: id, defaults)
-            // No URL, nothing to call. A preset on its own is a mapping waiting for an endpoint.
+            // A described service is an empty form until somebody types a URL into it, and an
+            // empty form has nothing to call.
             guard config.isUsable else { return nil }
             return CustomLookupProvider(id: id, config: config, key: secret, client: client)
         }
