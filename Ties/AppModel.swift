@@ -149,6 +149,7 @@ final class AppModel {
         let http = URLSessionHTTPClient(cache: cache)
         let embedder = NLContextualEmbedder()
         AppModel.dropMachineWrittenModels(defaults: defaults)
+        AppModel.dropRetiredDefaults(defaults: defaults)
 
         self.defaults = defaults
         // A database that had to be moved aside is empty now; run setup again rather than
@@ -634,6 +635,26 @@ final class AppModel {
         // dead for exactly the providers this exists to fix. The loop is idempotent, so the worst
         // a repeat costs is one more pass over a handful of keys.
         defaults.set(true, forKey: Keys.migratedProviderModels)
+    }
+
+    /// Clears every stored model or base URL that is only a copy of a default the catalogue has
+    /// since retired — a shut-down model, an old host — so the provider falls back to what the
+    /// catalogue says today.
+    ///
+    /// Unlike the sweep above this runs at every launch, and can: it removes only values on
+    /// `ProviderCatalog.retiredDefaults`, which no build offers any more, so it never touches a
+    /// value somebody chose that the catalogue never wrote. Running it again changes nothing.
+    private static func dropRetiredDefaults(defaults: UserDefaults) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Keys.providerConfigPrefix) {
+            let id = String(key.dropFirst(Keys.providerConfigPrefix.count))
+            guard let spec = ProviderCatalog.spec(id),
+                  let data = defaults.data(forKey: key),
+                  let config = try? JSONDecoder().decode(ProviderConfig.self, from: data)
+            else { continue }
+            let swept = config.droppingRetiredDefaults(spec: spec)
+            guard swept != config, let encoded = try? JSONEncoder().encode(swept) else { continue }
+            defaults.set(encoded, forKey: key)
+        }
     }
 
     // MARK: - Apple Intelligence

@@ -146,6 +146,15 @@ public struct OpenAICompatibleProvider: AIProvider {
         if let content = message["content"] as? String, !content.isEmpty {
             return Data(content.utf8)
         }
+        // A reasoning model on some servers (Mistral Large 4) answers with a list of chunks —
+        // its thinking, then the text — instead of a string. Only the text is the answer.
+        if let chunks = message["content"] as? [[String: Any]] {
+            let text = chunks
+                .filter { ($0["type"] as? String) == "text" }
+                .compactMap { $0["text"] as? String }
+                .joined()
+            if !text.isEmpty { return Data(text.utf8) }
+        }
         // A strict-mode model that declines answers with `refusal` and a null `content`.
         if let refusal = message["refusal"] as? String, !refusal.isEmpty {
             throw ProviderError.badResponse(refusal)

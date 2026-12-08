@@ -161,6 +161,15 @@ import Foundation
     #expect(http.requested.count == 1)
 }
 
+/// Mistral Large 4 always reasons, and answers with its thinking and its text as a list of
+/// chunks rather than a string. The text chunk is the answer.
+@Test func openAIProviderReadsAnAnswerSentAsContentChunks() async throws {
+    let http = FakeHTTP()
+    http.routes = [("chat/completions", 200, Data(#"{"choices":[{"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"hmm"}]},{"type":"text","text":"{\"occupation\":\"Baker\",\"canHelpWith\":[]}"}]}}]}"#.utf8))]
+    let p = OpenAICompatibleProvider(spec: ProviderCatalog.spec("mistral")!, baseURL: "https://x/v1", apiKey: "k", model: "mistral-large-latest", client: http)
+    #expect(try await p.extractChunk(system: "s", user: "u").occupation == "Baker")
+}
+
 @Test func openAIProviderRetriesWithoutJSONSchema() async throws {
     let http = FakeHTTP()
     http.scripted = [

@@ -120,3 +120,28 @@ public struct ProviderConfig: Codable, Sendable, Hashable {
         self.extraHeaders = extraHeaders
     }
 }
+
+extension ProviderConfig {
+    /// This config without the values the catalogue has retired for its provider, and without a
+    /// base URL that only repeats the current default.
+    ///
+    /// A cleared field falls back to the catalogue, which is the point: the stored copy of an old
+    /// default is what kept a shut-down model or an old host in use after the catalogue moved
+    /// on. A value the user chose that was never a default is kept, whatever it is.
+    public func droppingRetiredDefaults(spec: ProviderSpec) -> ProviderConfig {
+        let retired = ProviderCatalog.retiredDefaults[spec.id] ?? []
+        func keep(_ value: String?) -> String? {
+            guard let value else { return nil }
+            return retired.contains(value.trimmingCharacters(in: .whitespacesAndNewlines)) ? nil : value
+        }
+        var config = self
+        config.model = keep(model)
+        config.fastModel = keep(fastModel)
+        config.deepModel = keep(deepModel)
+        config.baseURL = keep(baseURL)
+        if let baseURL = config.baseURL, baseURL == spec.defaultBaseURL {
+            config.baseURL = nil
+        }
+        return config
+    }
+}

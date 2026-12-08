@@ -4,8 +4,8 @@ import Foundation
 
 @Test func factoryPicksTheModelForTheRole() {
     let spec = ProviderCatalog.spec("openai")!
-    #expect(ProviderFactory.model(for: .fast, spec: spec, config: nil) == "gpt-4.1-nano")
-    #expect(ProviderFactory.model(for: .deep, spec: spec, config: nil) == "gpt-4.1-mini")
+    #expect(ProviderFactory.model(for: .fast, spec: spec, config: nil) == "gpt-6-luna")
+    #expect(ProviderFactory.model(for: .deep, spec: spec, config: nil) == "gpt-6.2-sol")
     let legacy = ProviderConfig(id: "openai", model: "gpt-4o")
     #expect(ProviderFactory.model(for: .fast, spec: spec, config: legacy) == "gpt-4o")
     #expect(ProviderFactory.model(for: .deep, spec: spec, config: legacy) == "gpt-4o")
@@ -24,13 +24,18 @@ import Foundation
     #expect(fastCLI is ClaudeCLIProvider); #expect(fastCLI.model == "haiku")
     #expect(deepCLI.model == "sonnet")
 
-    // DeepSeek names no fast model, so `.fast` falls back to the one model it has rather than
+    // OpenRouter names no fast model, so `.fast` falls back to the one model it has rather than
     // to nothing: a provider left out of the catalogue's fast column still routes, it just
     // routes to the same place twice.
-    let deepseek = ProviderCatalog.spec("deepseek")!
-    #expect(deepseek.defaultFastModel == nil)
-    let fastDeepSeek = try ProviderFactory.make(spec: deepseek, config: nil, apiKey: "k", detected: .unavailable, client: http, role: .fast)
-    #expect(fastDeepSeek.model == deepseek.defaultModel)
+    let openrouter = ProviderCatalog.spec("openrouter")!
+    #expect(openrouter.defaultFastModel == nil)
+    let fastOpenRouter = try ProviderFactory.make(spec: openrouter, config: nil, apiKey: "k", detected: .unavailable, client: http, role: .fast)
+    #expect(fastOpenRouter.model == openrouter.defaultModel)
+
+    // And the catalogue's Anthropic pair reaches the provider it builds.
+    let anthropic = ProviderCatalog.spec("anthropic")!
+    #expect(try ProviderFactory.make(spec: anthropic, config: nil, apiKey: "k", detected: .unavailable, client: http, role: .fast).model == "claude-haiku-5-5")
+    #expect(try ProviderFactory.make(spec: anthropic, config: nil, apiKey: "k", detected: .unavailable, client: http, role: .deep).model == "claude-sonnet-5-5")
 }
 
 @Test func oldProviderConfigJSONStillDecodes() throws {
@@ -109,4 +114,46 @@ private func seeded(hard: Bool) throws -> (Store, Person) {
     #expect(only.calls.count == 1)
     #expect(try store.profile(personId: p.id) == nil)
     #expect(try store.counts(kind: .extract)[.failed] == 1)
+}
+
+
+/// The catalogue keeps its own promises: a default it offers is never one it has retired, and
+/// the menu beside a model field lists the defaults it would fill the field with.
+@Test func theCatalogueNeverOffersARetiredDefault() {
+    for spec in ProviderCatalog.all {
+        let retired = ProviderCatalog.retiredDefaults[spec.id] ?? []
+        for value in [spec.defaultModel, spec.defaultFastModel, spec.defaultBaseURL].compactMap({ $0 }) {
+            #expect(!retired.contains(value), "\(spec.id) offers \(value), which it has retired")
+        }
+        guard !spec.models.isEmpty else { continue }
+        if let deep = spec.defaultModel { #expect(spec.models.contains(deep), "\(spec.id)'s menu lacks \(deep)") }
+        if let fast = spec.defaultFastModel { #expect(spec.models.contains(fast), "\(spec.id)'s menu lacks \(fast)") }
+    }
+    for id in ProviderCatalog.retiredDefaults.keys {
+        #expect(ProviderCatalog.spec(id) != nil, "retired defaults for \(id), which the catalogue doesn't have")
+    }
+}
+
+/// A config saved by an older build holds copies of its defaults — the base URL always, a model
+/// sometimes — and a stored value outranks the catalogue. The copies of retired defaults go;
+/// what somebody chose that was never a default stays.
+@Test func aSavedCopyOfARetiredDefaultFallsBackToTheCatalogue() {
+    let openai = ProviderCatalog.spec("openai")!
+    let old = ProviderConfig(id: "openai", baseURL: "https://api.openai.com/v1", fastModel: "gpt-4.1-nano", deepModel: "my-fine-tune", routing: true)
+    let swept = old.droppingRetiredDefaults(spec: openai)
+    #expect(swept.fastModel == nil)
+    #expect(swept.deepModel == "my-fine-tune")
+    // A base URL that only repeats today's default is a copy too, and goes.
+    #expect(swept.baseURL == nil)
+    #expect(swept.routing == true)
+    #expect(ProviderFactory.model(for: .fast, spec: openai, config: swept) == "gpt-6-luna")
+
+    let together = ProviderCatalog.spec("together")!
+    let oldHost = ProviderConfig(id: "together", baseURL: "https://api.together.xyz/v1")
+    #expect(oldHost.droppingRetiredDefaults(spec: together).baseURL == nil)
+    let ownHost = ProviderConfig(id: "together", baseURL: "https://proxy.example.com/v1")
+    #expect(ownHost.droppingRetiredDefaults(spec: together).baseURL == "https://proxy.example.com/v1")
+
+    // Running it again changes nothing.
+    #expect(swept.droppingRetiredDefaults(spec: openai) == swept)
 }

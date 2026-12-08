@@ -137,11 +137,12 @@ struct ProviderFields: View {
 
             if showsModelField {
                 HStack(spacing: 12) {
-                    TextField("Base URL", text: $baseURL)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Model", text: $modelName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 180)
+                    if showsBaseURLField {
+                        TextField("Base URL", text: $baseURL)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    modelField("Model", text: $modelName)
+                        .frame(maxWidth: showsBaseURLField ? 200 : 260)
                 }
             }
 
@@ -234,16 +235,31 @@ struct ProviderFields: View {
         case .appleFoundation, .codexCLI, .geminiCLI:
             return false
         case .openAIChat, .anthropic, .claudeCLI:
-            if let fast = spec.defaultFastModel, fast != spec.defaultModel { return true }
-            return showsModelField
+            return hasDistinctFastModel || showsBaseURLField
         }
     }
 
-    /// The single-model override is only offered where a model has to be typed in: a local
-    /// server serves whatever is loaded, and a custom endpoint is whatever the user points it
-    /// at. The cloud providers name theirs in the catalogue.
-    private var showsModelField: Bool {
+    private var hasDistinctFastModel: Bool {
+        guard let fast = spec.defaultFastModel else { return false }
+        return fast != spec.defaultModel
+    }
+
+    /// Where the endpoint itself is the user's: a local server, or a custom one.
+    private var showsBaseURLField: Bool {
         spec.tier == .local || spec.tier == .custom
+    }
+
+    /// The single Model field: where a model has to be typed in (a local server serves whatever
+    /// is loaded, a custom endpoint is whatever the user points it at), and for a cloud provider
+    /// with only one model, which would otherwise have no field at all — and no way off a free
+    /// model the day the provider withdraws it. A model typed here runs both roles.
+    private var showsModelField: Bool {
+        switch spec.transport {
+        case .appleFoundation, .codexCLI, .geminiCLI:
+            return false
+        case .openAIChat, .anthropic, .claudeCLI:
+            return showsBaseURLField || !hasDistinctFastModel
+        }
     }
 
     private func loadFields() {
@@ -320,8 +336,10 @@ struct ProviderFields: View {
         model.setProviderConfig(
             ProviderConfig(
                 id: spec.id,
-                baseURL: trimmed(baseURL),
-                model: showsModelField ? trimmed(modelName) : nil,
+                // Neither is stored when it only repeats the catalogue: a stored copy of a default
+                // outranks the catalogue, so the next build's default would never arrive.
+                baseURL: trimmed(baseURL).flatMap { $0 == spec.defaultBaseURL ? nil : $0 },
+                model: showsModelField ? trimmed(modelName).flatMap { $0 == spec.defaultModel ? nil : $0 } : nil,
                 fastModel: override(fastModel, role: .fast),
                 deepModel: override(deepModel, role: .deep),
                 routing: routing,
