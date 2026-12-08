@@ -171,13 +171,13 @@ struct ProviderFields: View {
             Toggle("Use a smaller model where it's easy", isOn: $routing)
                 .toggleStyle(.switch)
 
-            if routing {
-                HStack(spacing: 12) {
-                    TextField("Fast model", text: $fastModel)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Smart model", text: $deepModel)
-                        .textFieldStyle(.roundedBorder)
+            // With routing off every call goes to the smart model, so that field stays: hiding
+            // it too would leave the one model actually in use with no way to see or change it.
+            HStack(spacing: 12) {
+                if routing {
+                    modelField("Fast model", text: $fastModel)
                 }
+                modelField(routing ? "Smart model" : "Model", text: $deepModel)
             }
 
             Text("Both run under the same key. Easy people go to the fast model; anyone the research couldn't settle, and every judge call, goes to the smart one.")
@@ -187,6 +187,37 @@ struct ProviderFields: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.snappy, value: routing)
+    }
+
+    /// A model field with the provider's current models one click away. Typing stays the way
+    /// in: the menu is what the provider documents today, not a limit on what it serves.
+    private func modelField(_ title: String, text: Binding<String>) -> some View {
+        HStack(spacing: 4) {
+            TextField(title, text: text)
+                .textFieldStyle(.roundedBorder)
+            if !spec.models.isEmpty {
+                Menu {
+                    ForEach(spec.models, id: \.self) { id in
+                        Button {
+                            text.wrappedValue = id
+                        } label: {
+                            if id == text.wrappedValue {
+                                Label(id, systemImage: "checkmark")
+                            } else {
+                                Text(id)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Choose one of \(spec.name)'s current models")
+                .accessibilityLabel("Choose the \(title.lowercased())")
+            }
+        }
     }
 
     /// Whether this provider has two models to choose between at all.

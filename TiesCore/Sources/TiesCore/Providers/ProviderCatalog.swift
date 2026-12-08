@@ -37,7 +37,9 @@ public enum ProviderCatalog {
         ProviderSpec(
             id: "claude-cli", name: "Claude Code", logo: "claude-cli",
             transport: .claudeCLI, tier: .cli,
+            // Claude Code's own aliases, which it resolves to the newest model of each line.
             defaultModel: "sonnet", defaultFastModel: "haiku",
+            models: ["opus", "sonnet", "haiku"],
             detect: .executable("claude"), needsAPIKey: false
         ),
         ProviderSpec(
@@ -100,8 +102,9 @@ public enum ProviderCatalog {
             id: "anthropic", name: "Anthropic", logo: "anthropic",
             transport: .anthropic, tier: .paidCloud,
             defaultBaseURL: "https://api.anthropic.com",
-            defaultModel: "claude-sonnet-5",
-            defaultFastModel: "claude-haiku-4-5",
+            defaultModel: "claude-sonnet-5-5",
+            defaultFastModel: "claude-haiku-5-5",
+            models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
             apiKeyURL: "https://console.anthropic.com/settings/keys"
         ),
         ProviderSpec(

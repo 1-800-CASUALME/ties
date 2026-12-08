@@ -46,6 +46,9 @@ public struct ProviderSpec: Identifiable, Sendable, Hashable {
     public let defaultModel: String?
     /// The `.fast` model, or `nil` when the provider has no smaller one worth routing to.
     public let defaultFastModel: String?
+    /// The models this provider documents today that are worth offering beside the model
+    /// fields, strongest first. A shortcut, never a limit: any model id can still be typed.
+    public let models: [String]
     public let apiKeyURL: String?
     public let detect: DetectRule?
     public let needsAPIKey: Bool
@@ -60,6 +63,7 @@ public struct ProviderSpec: Identifiable, Sendable, Hashable {
         defaultBaseURL: String? = nil,
         defaultModel: String? = nil,
         defaultFastModel: String? = nil,
+        models: [String] = [],
         apiKeyURL: String? = nil,
         detect: DetectRule? = nil,
         needsAPIKey: Bool = true,
@@ -73,6 +77,7 @@ public struct ProviderSpec: Identifiable, Sendable, Hashable {
         self.defaultBaseURL = defaultBaseURL
         self.defaultModel = defaultModel
         self.defaultFastModel = defaultFastModel
+        self.models = models
         self.apiKeyURL = apiKeyURL
         self.detect = detect
         self.needsAPIKey = needsAPIKey
