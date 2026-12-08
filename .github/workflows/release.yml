@@ -62,7 +62,11 @@ jobs:
           chmod 600 "$RUNNER_TEMP/notary.p8"
           echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
 
+      # With both secrets in place a build that doesn't come back notarized fails the release,
+      # rather than shipping as though it had.
       - run: scripts/build-dmg.sh
+        env:
+          REQUIRE_NOTARIZATION: ${{ env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true' && '1' || '0' }}
 
       # The runner is thrown away, but a key on disk outliving the step it was written for is a
       # habit worth not having.
@@ -72,10 +76,10 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/ties-signing.keychain-db" 2> /dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/ties-signing.keychain-db"
 
-      # Two upload steps rather than one, because the first-launch note is only true while the
-      # build is unsigned. Once a Developer ID is configured it would be wrong, so it goes away.
-      - name: Publish the release (unsigned build)
-        if: env.HAS_SIGNING != 'true'
+      # Two upload steps rather than one, because the first-launch note is true until the build
+      # is notarized — signed alone is not enough for a download to open — and wrong after.
+      - name: Publish the release (not notarized)
+        if: env.HAS_SIGNING != 'true' || env.HAS_NOTARY != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: build/Ties.dmg
@@ -84,20 +88,21 @@ jobs:
           body: |
             ## First launch
 
-            This build is not signed with a Developer ID, so macOS blocks it. If macOS says
-            **"Ties" is damaged and can't be opened**, that is the quarantine flag on the download
-            and not a broken file — run this once:
+            This build is not notarized by Apple, so macOS blocks it after the download. Drag
+            Ties to Applications, then run this once in Terminal before opening it:
 
             ```sh
             xattr -dr com.apple.quarantine /Applications/Ties.app
             ```
 
-            If it says **"Ties" can't be opened because Apple cannot check it**, open **System
-            Settings → Privacy & Security**, scroll to the **"Ties" was blocked** row and click
-            **Open Anyway**. Right-click → Open stopped offering a way through in macOS 15.
+            That clears the quarantine flag the download put on it. If you opened Ties first and
+            macOS said **"Ties" is damaged and can't be opened**, that is the same flag, not a
+            broken file, and the same command fixes it. Right-click → Open stopped working as a
+            way through in macOS 15. Or build it on your own Mac, which needs no step at all:
+            see Install in the README.
 
       - name: Publish the release
-        if: env.HAS_SIGNING == 'true'
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: build/Ties.dmg

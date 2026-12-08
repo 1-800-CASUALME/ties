@@ -4,13 +4,21 @@
 # (`.SHELLFLAGS` would be tidier, but macOS ships GNU Make 3.81, which ignores it.)
 SHELL := /bin/bash
 
-.PHONY: gen build test run clean
+# Extra xcodebuild arguments, e.g. `make build XCODEBUILD_FLAGS="-jobs 3"` on a Mac that is
+# busy with something else. CI passes nothing.
+XCODEBUILD_FLAGS ?=
+
+.PHONY: gen build test run clean install
 gen:
 	xcodegen generate
 build: gen
-	set -o pipefail; xcodebuild -project Ties.xcodeproj -scheme Ties -configuration Debug -derivedDataPath build/DerivedData build | tail -20
+	set -o pipefail; xcodebuild -project Ties.xcodeproj -scheme Ties -configuration Debug -derivedDataPath build/DerivedData $(XCODEBUILD_FLAGS) build | tail -20
 test:
 	cd TiesCore && swift test
+# Builds a Release copy from this checkout, signs it with your own certificate if this Mac has
+# one, and puts it in /Applications. scripts/install.sh says what it does and how it signed.
+install:
+	scripts/install.sh
 run: build
 	open build/DerivedData/Build/Products/Debug/Ties.app
 clean:
