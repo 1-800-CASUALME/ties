@@ -10,6 +10,10 @@ public enum EmbedderError: Error, Sendable {
 
 /// Turns text into a dense vector, for semantic similarity between people's profiles.
 public protocol Embedder: Sendable {
+    /// A stable name for the vector space this embedder produces, written next to every
+    /// vector so a reader can tell which embedder to query with. "nlcontextual-en-v1" and
+    /// "hash-64".
+    var id: String { get }
     func embed(_ text: String) async throws -> [Float]
 }
 
@@ -24,6 +28,10 @@ public protocol Embedder: Sendable {
 /// is a thin `Sendable` struct wrapping that actor.
 public struct NLContextualEmbedder: Embedder {
     private let box = ModelBox()
+
+    /// Apple versions the model behind this; `-v1` is ours to bump if a macOS release ever moves
+    /// the vectors, since a changed space has to invalidate the ones already stored.
+    public let id = "nlcontextual-en-v1"
 
     public init() {}
 
@@ -136,6 +144,10 @@ actor OnceLoader<T: Sendable> {
 /// resulting bag-of-words vector is then L2-normalized.
 public struct HashEmbedder: Embedder {
     public let dimensions: Int
+
+    /// The dimension count is part of the name: a 64- and a 128-bucket bag of words are different
+    /// spaces, and only the width of the vector would otherwise say so.
+    public var id: String { "hash-\(dimensions)" }
 
     public init(dimensions: Int = 64) {
         self.dimensions = dimensions

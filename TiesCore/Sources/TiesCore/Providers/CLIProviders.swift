@@ -12,7 +12,7 @@ public typealias CLIRun = @Sendable (String, [String], String?) async throws -> 
 public struct ClaudeCLIProvider: AIProvider {
     public let spec: ProviderSpec
     private let executable: String
-    private let model: String
+    private let modelId: String
     private let runner: CLIRun
 
     public init(
@@ -23,9 +23,12 @@ public struct ClaudeCLIProvider: AIProvider {
     ) {
         self.spec = spec
         self.executable = executable
-        self.model = model
+        self.modelId = model
         self.runner = runner
     }
+
+    /// The alias passed as `--model`; the CLI resolves it to a version.
+    public var model: String? { modelId }
 
     public func complete(
         system: String,
@@ -38,7 +41,7 @@ public struct ClaudeCLIProvider: AIProvider {
             "--output-format", "json",
             "--json-schema", schemaJSON,
             "--system-prompt", system,
-            "--model", model,
+            "--model", modelId,
             "--max-turns", "1",
             "--tools", "",
             "--no-session-persistence",

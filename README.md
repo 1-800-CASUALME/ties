@@ -9,17 +9,73 @@ After that you search in plain language: *"who do I know that can help with X"*.
 
 Native macOS 15+, SwiftUI, one local SQLite file, MIT licensed.
 
-> **Screenshots coming** — the wizard and the main window will be shown here once the 0.2
-> screens are final.
+## Status
+
+Honest, as of December 2026:
+
+- **Released:** 0.2.0 (17 September 2026), on the
+  [releases page](https://github.com/1-800-CASUALME/ties/releases). `main` also carries the
+  Lookup slot (0.2.1), which was never tagged.
+- **On its way:** the 0.3 work — triage tiers and a swipe deck, gallery cards and a feed, a fast
+  and a smart model, search health, and an MCP server for agents — is finished on `dev` and
+  in review. It is not released yet.
+- **Tested:** about 440 unit tests over fixtures (never real contacts), run with a zero-warnings
+  build on every push and pull request.
+- **Not yet verified:** the setup wizard has never been run end to end on a real address book
+  ([`docs/manual-test.md`](docs/manual-test.md) is the checklist). The AI providers' model IDs
+  were updated from each provider's own documentation in December 2026 but have not all been
+  called with real keys. No build is signed with a Developer ID or notarized, so downloads need
+  the step under Install.
+- **Known limits:** of the scraped search engines only DuckDuckGo still works (Bing, Brave and
+  Mojeek block scraping; Yahoo works but broke often enough to ship switched off). A Tavily or
+  Exa key is faster. Screenshots will come from a demo address book; there are none yet.
 
 ## Install
 
-1. Download `Ties.dmg` from the [latest release](https://github.com/1-800-CASUALME/ties/releases/latest).
-2. Open the DMG and drag **Ties** to **Applications**.
-3. The build is unsigned, so the first launch needs **right-click → Open** (then *Open* in the
-   dialog). Alternatively, run `xattr -d com.apple.quarantine /Applications/Ties.app` once.
+Ties needs macOS 15 or later. Apple Intelligence as a provider needs macOS 26 on a supported Mac.
 
-Requires macOS 15 or later. Apple Intelligence as a provider needs macOS 26 on a supported Mac.
+### Build it on your Mac (recommended)
+
+One command, which needs [Xcode](https://apps.apple.com/app/xcode/id497799835) 16 or later
+(free) and [Homebrew](https://brew.sh):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/1-800-CASUALME/ties/main/scripts/install.sh | bash
+```
+
+Or, from a clone of this repository, `make install`. Either way it builds Ties from source, puts
+the MCP server inside it, signs it, and installs it in `/Applications` (set
+`TIES_INSTALL_DIR="$HOME/Applications"` for this account only). An app built on your own Mac
+carries no quarantine flag, so it opens with a plain double-click on macOS 15 and 26.
+
+It signs with your own Apple Development certificate if Xcode has made you one, and ad-hoc
+otherwise, and its last lines say which. Neither is a Developer ID and neither is notarized; a
+Mac that built the app doesn't need either. The certificate is worth having for one reason:
+macOS ties Contacts and Full Disk Access to the app's signature, and an ad-hoc signature is new
+on every build, so without one each rebuild asks for both again.
+
+### Download the DMG
+
+1. Download `Ties.dmg` from the [latest release](https://github.com/1-800-CASUALME/ties/releases/latest),
+   open it and drag **Ties** to **Applications**.
+2. Before opening it, run this once in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Ties.app
+   ```
+
+   The DMG is signed ad-hoc and not notarized, so macOS blocks the downloaded copy. This clears
+   the quarantine flag the download put on it, and works on macOS 15 and 26.
+3. Open Ties the normal way.
+
+If you opened it first: **"Ties" is damaged and can't be opened** means that quarantine flag, not
+a broken download — run the command above. If instead macOS says it **could not verify "Ties"**,
+either run the command, or open **System Settings › Privacy & Security**, scroll to **"Ties" was
+blocked**, click **Open Anyway** and confirm with your password. Right-click › Open stopped
+being a way through in macOS 15.
+
+A notarized release, which opens with a double-click after a download, needs an Apple Developer
+ID. The pipeline for it is written and waiting: [`docs/release.md`](docs/release.md).
 
 ## How it works
 
@@ -61,10 +117,9 @@ Contacts needs nothing extra. Messages, WhatsApp and Mail live behind Full Disk 
    like the switch did not work.
 4. The rows turn green. Continue works either way — a source that is off simply contributes nothing.
 
-If you build Ties yourself, expect to repeat this after a rebuild: an unsigned build gets a new
-identity every time it is compiled, and the old grant no longer matches. Signing the app with a
-certificate that stays the same, or downloading the released DMG and leaving that copy in place,
-avoids it.
+If you build Ties yourself, `make install` signs it with your Apple Development certificate when
+you have one, which keeps the grant across rebuilds. An ad-hoc build gets a new identity every
+time it is compiled, so the old grant no longer matches and has to be switched off and on again.
 
 Ties never opens the live chat or mail store. It copies the file to a temporary folder, opens the
 copy read-only, reads at most the last 500 messages a person and the 50 most recent mails an
@@ -84,15 +139,14 @@ ever agreeing to it, and it is the one thing Ties promises never to do. What Tie
 | Service | What it answers |
 | --- | --- |
 | Twilio Lookup | The name registered to the line (CNAM, United States only), plus carrier and line type worldwide. Documented, paid per lookup, your own key. |
-| GetContact | The names other people saved a number under. Ties ships **no endpoint and no token** for it — GetContact has no public API, and the unofficial ones work by uploading your whole address book. Bring access you already have; the reply is already mapped for you. |
-| Custom | Any HTTP service you already have access to. You give the URL, the header your key goes in, and where the names and labels sit in the answer. No code. |
+| Custom | Any HTTP service you already have access to. You give the URL, the header your key goes in, and where the names and labels sit in the answer — including the crowd-sourced shape, where each item carries a name and how many people used it. No code. |
 
-The last two rows are the honest answer to "there must be a way": if you have your own access to a
+The Custom row is the honest answer to "there must be a way": if you have your own access to a
 service — a business account, an API key, anything with an HTTP endpoint — you paste its URL into
-Settings › Lookup and Ties uses it. A named row like GetContact is a **preset, not an integration**:
-it fills in which key of the reply is the name and which is the count, and leaves the endpoint and
-the key to you. Ties will not reverse-engineer a phone app's private API, and will not upload your
-address book to earn access to a database built out of everyone else's.
+Settings › Lookup and Ties uses it. There is no named row for any crowd-sourced service, because a
+named row without an endpoint behind it is a suggestion, not an integration. Ties will not
+reverse-engineer a phone app's private API, and will not upload your address book to earn access to
+a database built out of everyone else's.
 
 What comes back is used the way it deserves. A name **registered to the line** counts as strongly as
 a name someone set on their own WhatsApp account: it can settle which web profile is theirs. A name
@@ -128,19 +182,65 @@ last twenty messages to that person, so the draft sounds like you. It never sees
 sent you, a subject line, or your address book. Apple Intelligence runs on this Mac and is never
 gated. The switch shows as a lock next to the provider tile.
 
+## A fast model and a smart one
+
+Most people in an address book are easy: one GitHub profile, a matching email, a line of bio.
+A few are hard: a common name, four plausible LinkedIn pages, employers that disagree. Ties sends
+each person to the model their difficulty needs, decided from the research itself rather than by
+asking a model: the provider's small, cheap model for the easy ones, its smart one for the hard
+ones and for every judge call. If the small model's answer comes back malformed, or the fact
+check knocks out most of it, the person is redone on the smart one.
+
+Both models run under the same key; routing never brings in a second company. Settings ›
+Providers has the switch and the two models, each with a menu of what the provider offers
+today. Anthropic, for example, defaults to `claude-sonnet-5-5` and `claude-haiku-5-5`, with
+`claude-opus-5-5` one click away. A person's detail view says which model wrote their profile and
+offers **Redo with the smart model**.
+
+## Search health
+
+A search key can be mistyped, pasted with a stray space, from the wrong service, or out of
+credit, and still look fine. **Test** beside the key in Settings › Research sends one query
+(always "Ada Lovelace", never a contact) and says what happened; the engine picker shows a dot:
+working, not tested, or refused.
+
+If a key is refused during research, Ties stops asking that engine, searches everyone it missed
+on DuckDuckGo instead, and finishes the run on the Research screen with which key was refused and
+what it cost, rather than moving on as though the web had answered. The engine's dot turns red
+until the key is fixed.
+
+## Your network, at a glance
+
+The main window shows people as a compact list or as cards with their skills, sources and the
+actions that matter (call, message, mail, WhatsApp), and goes properly full screen. **Discover**
+is a feed of one card at a time. Picking who to research uses tiers — Close, Known, Silent, Thin,
+read from when you last talked — instead of an alphabet, folds duplicates into one row, and puts
+the uncertain matches in a deck you answer with the arrow keys.
+
+## Agents
+
+Ties can answer an agent too. `ties-mcp`, inside the app, is an MCP server that gives an agent
+such as Claude Code the same search as the ask box, with a skill in
+[`skills/ties`](skills/ties/SKILL.md) that teaches it when the answer is a person you already
+know. It is off until you switch it on in Settings › Agents, which also holds the scope
+(profiles only, plus when you last talked, or everything including phone numbers), a token you
+can revoke, and a log of every question an agent asked and how many people it got back. It
+reads the database read-only, and never returns a message you or anyone else wrote.
+
 ## How long does research take?
 
 Quick — the default — is about 5–10 seconds a person on the built-in engines, and faster with a
-Tavily or Exa key, since those search several people at once instead of one query at a time.
-Thorough is around 30 seconds a person: four searches, forty username sites and every page it can
-reach. Switch between them with the hare and the tortoise on the research screen, or in Settings ›
+Tavily or Exa key, since those search several people at once instead of one query at a time. It
+runs one or two searches and reads three pages, and checks no username sites at all: they were
+most of the time a quick person took and the least of what it found. Thorough is around 30 seconds
+a person: four searches, forty username sites and every page it can reach. Switch between them with the hare and the tortoise on the research screen, or in Settings ›
 Research. Nothing is lost either way — you can leave a long run going, pause it, or change depth
 or engine half way through, and whoever has already been researched stays researched.
 
 Without a key, Ties searches in hidden web views — two at once by default, up to four in Settings ›
-Research, each pacing itself. Two engines are scraped: DuckDuckGo first, then Yahoo. When one of
-them starts asking a view to prove it is not a robot, that view moves to the other engine for ten
-minutes instead of waiting. Quick mode also caps a person at 25 seconds, and skips the search
+Research, each pacing itself. One engine is scraped: DuckDuckGo. When it starts asking a view to
+prove it is not a robot, that view sits out ten minutes instead of holding the run up, and the
+query goes to one of the others. Quick mode also caps a person at 25 seconds, and skips the search
 altogether when a link the person shared already says who they are.
 
 ## Providers
@@ -207,27 +307,45 @@ Ties opens your Messages, WhatsApp and Mail stores read-only, from a temporary c
 never modifies them. Full Disk Access can be revoked at any time; Ties keeps working with what the
 web says.
 
+## Free and Pro
+
+> **Proposal.** Nothing here is built, and nothing is for sale. This is the model all of Asim's
+> apps are meant to share, written down so it can be argued with.
+
+- **Free, forever, MIT:** everything in this repository — the wizard, the research, the local
+  sources, search, every AI provider with your own key, the MCP server. Nothing that is free
+  today moves behind a payment, and anyone can build it from source.
+- **Pro, paid:** extras that cost money to run or that do work for you. Candidates: AI and
+  search without bringing your own keys; keeping the network fresh on a schedule (who changed
+  jobs, who moved to your city); an assistant that drafts the introductions and follow-ups for
+  you to approve; sync between your Macs, end-to-end encrypted.
+- **How it would be sold:** a one-time purchase for the extras that run on your Mac, or a
+  monthly subscription for the ones that need a server. Every Pro feature that touches a
+  contact would be off until switched on and would say where the data goes, the way Lookup does.
+
 ## What's next
 
-0.3 is being planned in the open. The roadmap post for this release, and the discussion of what
-comes after it, is
+0.3 is in review on `dev`. The roadmap and the discussion of what comes after it are in
 [Ties 0.2: your Mac already knows who they are](https://github.com/1-800-CASUALME/ties/discussions/1).
 
 ## Build from source
 
 ```sh
 brew install xcodegen
-make run
+make install    # a Release build in /Applications
+make run        # or a Debug build, run in place
 ```
 
-`make gen` regenerates `Ties.xcodeproj`, `make build` builds Debug, `make test` runs the TiesCore
-test suite, and `scripts/build-dmg.sh` produces `build/Ties.dmg`. The app icon is generated by
-`swift scripts/make-icon.swift`.
+`make gen` regenerates `Ties.xcodeproj`, `make build` builds Debug (add
+`XCODEBUILD_FLAGS="-jobs 3"` on a busy Mac), `make test` runs the TiesCore test suite, and
+`scripts/build-dmg.sh` produces `build/Ties.dmg` (see [`docs/release.md`](docs/release.md) for
+signing). The app icon is generated by `swift scripts/make-icon.swift`.
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep `make test` and `make build` green and warning
-free, put logic in `TiesCore` with a Swift Testing test next to it, and keep the SwiftUI layer thin.
+Issues and pull requests are welcome. CI builds and tests every pull request on macOS and fails
+on any compiler warning in Ties' own code. Please keep `make test` and `make build` green and
+warning free, put logic in `TiesCore` with a Swift Testing test next to it, and keep the SwiftUI layer thin.
 Before opening a pull request, walk the relevant sections of
 [`docs/manual-test.md`](docs/manual-test.md). Never commit a contact, a key or a database file.
 

@@ -75,7 +75,9 @@ public struct SearchService: Sendable {
 
         var semantic: [String] = []
         if let queryVector = try? await embedder.embed(([cleaned] + expansion).joined(separator: " ")) {
-            let embeddings = try store.allEmbeddings()
+            // Only this embedder's own vectors: a cosine against a vector from another space is
+            // a number with no meaning, and one that happens to be high outranks a real match.
+            let embeddings = try store.allEmbeddings(embedderId: embedder.id)
             semantic = embeddings
                 .map { (personId: $0.personId, cosine: Vector.cosine(queryVector, $0.vector)) }
                 .filter { $0.cosine > Self.cosineThreshold }
@@ -99,6 +101,16 @@ public struct SearchService: Sendable {
         return try fused.prefix(limit).map { entry in
             SearchResult(personId: entry.id, score: entry.score, why: try why(personId: entry.id, tokens: tokens, profiles: profiles))
         }
+    }
+
+    /// How much of the stored index this embedder can actually search: `total` is every profile
+    /// carrying a vector, `usable` the ones whose vector it wrote. The two diverge after the
+    /// embedder changes — a fallback to `HashEmbedder`, or a profile extracted before 0.3 — and
+    /// the gap is exactly the set of people semantic search silently stopped answering with, so
+    /// settings shows it rather than leaving the search quietly half-blind.
+    public func semanticCoverage() throws -> (usable: Int, total: Int) {
+        let counts = try store.embedderIds()
+        return (usable: counts[embedder.id] ?? 0, total: counts.values.reduce(0, +))
     }
 
     /// Strips a leading `?` (and surrounding whitespace) so `"?growth"` and `"growth"` search

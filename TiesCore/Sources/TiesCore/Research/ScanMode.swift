@@ -5,7 +5,7 @@ import Foundation
 /// The wall clock is what this is about. Thorough runs four web searches, forty username
 /// sites, and every page it can reach, which is around half a minute per person — fine for a
 /// handful, a working day for a few hundred. Quick spends its searches on the one or two
-/// queries that actually find people, checks the top username sites only, and reads the first
+/// queries that actually find people, skips the username sites altogether, and reads the first
 /// few pages, which brings a person in under ten seconds.
 ///
 /// The numbers live here rather than at each call site so "what quick means" is one fact,
@@ -14,18 +14,24 @@ public enum ScanMode: String, Codable, Sendable {
     case quick, thorough
 
     /// How many of the WhatsMyName professional sites `UsernameProbe` checks. The list is
-    /// ordered by how likely a professional is to be on the site, so the first fifteen are
-    /// where nearly every hit comes from.
+    /// ordered by how likely a professional is to be on the site, so the first forty are where
+    /// nearly every hit comes from.
+    ///
+    /// Zero means the probe is not built at all (`AppModel.makeScanner`), which is what quick
+    /// now is: even fifteen sites by two usernames was thirty requests for the part of a quick
+    /// run that found the least, and it was most of the ten seconds a person is meant to take.
+    /// Username sites are what thorough is for.
     public var usernameSites: Int {
         switch self {
-        case .quick: 15
+        case .quick: 0
         case .thorough: 40
         }
     }
 
     /// How many derived usernames each site is checked for. Every extra username multiplies
     /// the site list, so this is the expensive one: four usernames over forty sites is 160
-    /// requests, two over fifteen is 30.
+    /// requests. Quick's two are what the number would be if it ever checked a site again;
+    /// with `usernameSites` at zero they multiply nothing.
     ///
     /// `UsernameDeriver` already drops generic email local parts ("info", "admin", "contact"
     /// and the rest), so a shared company mailbox contributes no usernames to check in either

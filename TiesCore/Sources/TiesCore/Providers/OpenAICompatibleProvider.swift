@@ -4,16 +4,16 @@ import Foundation
 /// the catalogue, plus every local runner (Ollama, LM Studio, llama.cpp, …), which is why
 /// this one provider covers most of the catalogue.
 ///
-/// Structured output is requested with `response_format: json_schema` in strict mode.
-/// Plenty of OpenAI-compatible servers implement the endpoint but not that field, so a 400
-/// that names it is answered by retrying once in plain JSON mode with the schema pasted into
-/// the system prompt — the same request, degraded, rather than a failed call. That fallback
-/// belongs to `complete`, so it covers every schema the app asks for, not just extraction.
+/// Structured output is requested with `response_format: json_schema` in strict mode, at
+/// `temperature: 0`. Plenty of OpenAI-compatible servers implement the endpoint but not the
+/// schema field, and reasoning models refuse any temperature but their own, so a 400 that names
+/// either is answered by retrying without it — the same request, degraded, rather than a failed
+/// call. That belongs to `complete`, so it covers every schema the app asks for.
 public struct OpenAICompatibleProvider: AIProvider {
     public let spec: ProviderSpec
     private let baseURL: String
     private let apiKey: String?
-    private let model: String
+    private let modelId: String
     private let extraHeaders: [String: String]
     private let client: any HTTPClient
 
@@ -28,10 +28,13 @@ public struct OpenAICompatibleProvider: AIProvider {
         self.spec = spec
         self.baseURL = baseURL
         self.apiKey = apiKey
-        self.model = model
+        self.modelId = model
         self.extraHeaders = extraHeaders
         self.client = client
     }
+
+    /// The model every request names.
+    public var model: String? { modelId }
 
     public func complete(
         system: String,
@@ -40,38 +43,69 @@ public struct OpenAICompatibleProvider: AIProvider {
         schemaName: String
     ) async throws -> Data {
         let schema = try SchemaJSON.value(schemaJSON)
-        do {
-            return try await send(system: system, user: user, schema: schema, schemaName: schemaName)
-        } catch let error as HTTPError {
-            guard case .status(400, let body) = error, mentionsSchemaSupport(body) else {
-                throw ProviderError.from(error)
-            }
-            let relaxedSystem = "\(system)\n\nReturn only JSON matching this schema:\n\(schemaJSON)"
+        var request = Request(system: system, schema: schema, temperature: 0)
+        // Each 400 that blames one optional field takes that field away and tries again, so a
+        // server that refuses both gets there in three calls; once nothing is left to drop,
+        // `degraded` says so and the 400 is the answer.
+        while true {
             do {
-                return try await send(system: relaxedSystem, user: user, schema: nil, schemaName: schemaName)
-            } catch let retryError as HTTPError {
-                throw ProviderError.from(retryError)
+                return try await send(request, user: user, schemaName: schemaName)
+            } catch let error as HTTPError {
+                guard case .status(400, let body) = error, let degraded = request.degraded(by: body, schemaJSON: schemaJSON) else {
+                    throw ProviderError.from(error)
+                }
+                request = degraded
             }
         }
     }
 
-    /// One `/chat/completions` round trip. A `schema` asks for strict structured output;
-    /// `nil` asks for plain JSON mode. Throws `HTTPError` untouched so the caller can decide
-    /// between retrying and mapping, and `ProviderError` for anything about the answer's shape.
-    private func send(system: String, user: String, schema: Any?, schemaName: String) async throws -> Data {
+    /// The parts of a request that a server can refuse and still be talked to without.
+    ///
+    /// `temperature: 0` keeps an extraction repeatable on the models that honour it, but
+    /// OpenAI's reasoning models (the GPT-5 family and the o-series) accept only their default
+    /// and answer anything else with a 400 that names the field. Strict `json_schema` is the
+    /// same story on plenty of local servers. Either is dropped on the 400 that names it.
+    struct Request {
+        var system: String
+        var schema: Any?
+        var temperature: Double?
+
+        func degraded(by body: String, schemaJSON: String) -> Request? {
+            let lowercased = body.lowercased()
+            if temperature != nil, lowercased.contains("temperature") {
+                var next = self
+                next.temperature = nil
+                return next
+            }
+            if schema != nil, lowercased.contains("response_format") || lowercased.contains("json_schema") {
+                var next = self
+                next.schema = nil
+                next.system = "\(system)\n\nReturn only JSON matching this schema:\n\(schemaJSON)"
+                return next
+            }
+            return nil
+        }
+    }
+
+    /// One `/chat/completions` round trip. A `schema` asks for strict structured output; `nil`
+    /// asks for plain JSON mode. Throws `HTTPError` untouched so the caller can decide between
+    /// retrying and mapping, and `ProviderError` for anything about the answer's shape.
+    private func send(_ request: Request, user: String, schemaName: String) async throws -> Data {
         guard let url = URL(string: "\(baseURL.trimmingTrailingSlashes())/chat/completions") else {
             throw ProviderError.badResponse("invalid base URL: \(baseURL)")
         }
 
         var body: [String: Any] = [
-            "model": model,
+            "model": modelId,
             "messages": [
-                ["role": "system", "content": system],
+                ["role": "system", "content": request.system],
                 ["role": "user", "content": user],
             ],
-            "temperature": 0,
         ]
-        if let schema {
+        if let temperature = request.temperature {
+            body["temperature"] = temperature
+        }
+        if let schema = request.schema {
             body["response_format"] = [
                 "type": "json_schema",
                 "json_schema": [
@@ -112,17 +146,20 @@ public struct OpenAICompatibleProvider: AIProvider {
         if let content = message["content"] as? String, !content.isEmpty {
             return Data(content.utf8)
         }
+        // A reasoning model on some servers (Mistral Large 4) answers with a list of chunks —
+        // its thinking, then the text — instead of a string. Only the text is the answer.
+        if let chunks = message["content"] as? [[String: Any]] {
+            let text = chunks
+                .filter { ($0["type"] as? String) == "text" }
+                .compactMap { $0["text"] as? String }
+                .joined()
+            if !text.isEmpty { return Data(text.utf8) }
+        }
         // A strict-mode model that declines answers with `refusal` and a null `content`.
         if let refusal = message["refusal"] as? String, !refusal.isEmpty {
             throw ProviderError.badResponse(refusal)
         }
         throw ProviderError.badResponse("empty response from \(spec.name)")
-    }
-
-    /// True when a 400's body blames the structured-output request rather than the prompt.
-    private func mentionsSchemaSupport(_ body: String) -> Bool {
-        let lowercased = body.lowercased()
-        return lowercased.contains("response_format") || lowercased.contains("json_schema")
     }
 }
 

@@ -13,7 +13,7 @@ struct ScanModePicker: View {
         Picker("Research", selection: $mode) {
             Label("Quick", systemImage: "hare")
                 .labelStyle(.iconOnly)
-                .help("Quick: 1–2 searches, 15 username sites, 3 pages per person")
+                .help("Quick: 1–2 searches, no username sites, 3 pages per person")
                 .tag(ScanMode.quick)
             Label("Thorough", systemImage: "tortoise")
                 .labelStyle(.iconOnly)

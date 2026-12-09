@@ -142,6 +142,43 @@ enum Migrations {
             }
         }
 
+        // The vector a profile carries is only comparable to one from the same embedder, so v4
+        // writes the embedder's name beside it; rows from before this migration keep a null
+        // `embedderId` and are read as unusable rather than silently compared. `personGroup`
+        // joins the duplicate rows one human being ended up with across imports.
+        migrator.registerMigration("v4") { db in
+            try db.alter(table: "profile") { t in t.add(column: "embedderId", .text) }
+            try db.create(table: "personGroup") { t in
+                t.column("groupId", .text).notNull()
+                t.belongsTo("person", onDelete: .cascade).notNull()
+                t.column("position", .integer).notNull()          // 0 is the primary
+                t.column("joinedBy", .text).notNull()
+                t.column("confirmed", .boolean).notNull().defaults(to: false)
+                t.primaryKey(["groupId", "personId"])
+            }
+            try db.create(index: "personGroup_person", on: "personGroup", columns: ["personId"])
+        }
+
+        // Splitting a group deleted its rows and recorded nothing, so the grouper — which
+        // regroups from nothing every pass and keeps re-finding the number the two cards share —
+        // proposed the join again on the very next pass. `personGroupSplit` is the user's "no",
+        // kept per pair so pulling one card out of a group of three leaves the other two joined.
+        // The pair is stored sorted, which is what makes the primary key the pair itself.
+        migrator.registerMigration("v5") { db in
+            try db.create(table: "personGroupSplit") { t in
+                t.column("personA", .text).notNull().references("person", onDelete: .cascade)
+                t.column("personB", .text).notNull().references("person", onDelete: .cascade)
+                t.primaryKey(["personA", "personB"])
+                // The sort is the whole key: a row written the other way round would be looked up
+                // and missed, and the split would stop holding with nothing to see. A convention
+                // the schema does not enforce is one nobody notices breaking.
+                t.check(sql: "personA < personB")
+            }
+            // The primary key indexes `personA` only, so without this the `personB` cascade scans
+            // the table on every delete — `personGroup` carries the same index for the same reason.
+            try db.create(index: "personGroupSplit_personB", on: "personGroupSplit", columns: ["personB"])
+        }
+
         return migrator
     }
 }

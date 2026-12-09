@@ -133,6 +133,43 @@ import Foundation
     for page in pages { #expect(document.contains("[src:\(page.id)]")) }
 }
 
+/// OpenAI's reasoning models take only their default temperature and say so in a 400. The
+/// request goes again without it — and keeps its strict schema, which was never the problem.
+@Test func openAIProviderRetriesWithoutATemperatureTheModelRefuses() async throws {
+    let http = FakeHTTP()
+    http.scripted = [
+        (400, Data(#"{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.","param":"temperature"}}"#.utf8)),
+        (200, Data(#"{"choices":[{"message":{"content":"{\"occupation\":\"Baker\",\"canHelpWith\":[\"bread\"]}"}}]}"#.utf8)),
+    ]
+    let p = OpenAICompatibleProvider(spec: ProviderCatalog.spec("openai")!, baseURL: "https://x/v1", apiKey: "k", model: "m", client: http)
+    let f = try await p.extractChunk(system: "s", user: "u")
+
+    #expect(f.occupation == "Baker")
+    #expect(http.requested.count == 2)
+    #expect(String(decoding: http.sentBodies[0], as: UTF8.self).contains(#""temperature":0"#))
+    let retry = String(decoding: http.sentBodies[1], as: UTF8.self)
+    #expect(!retry.contains("temperature"))
+    #expect(retry.contains("json_schema"))
+}
+
+/// A 400 about something else entirely is the answer, not a reason to keep trying.
+@Test func openAIProviderStopsAtA400ItCannotDegradeAround() async throws {
+    let http = FakeHTTP()
+    http.scripted = [(400, Data(#"{"error":{"message":"model 'nope' does not exist"}}"#.utf8))]
+    let p = OpenAICompatibleProvider(spec: ProviderCatalog.spec("openai")!, baseURL: "https://x/v1", apiKey: "k", model: "nope", client: http)
+    await #expect(throws: ProviderError.self) { try await p.extractChunk(system: "s", user: "u") }
+    #expect(http.requested.count == 1)
+}
+
+/// Mistral Large 4 always reasons, and answers with its thinking and its text as a list of
+/// chunks rather than a string. The text chunk is the answer.
+@Test func openAIProviderReadsAnAnswerSentAsContentChunks() async throws {
+    let http = FakeHTTP()
+    http.routes = [("chat/completions", 200, Data(#"{"choices":[{"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"hmm"}]},{"type":"text","text":"{\"occupation\":\"Baker\",\"canHelpWith\":[]}"}]}}]}"#.utf8))]
+    let p = OpenAICompatibleProvider(spec: ProviderCatalog.spec("mistral")!, baseURL: "https://x/v1", apiKey: "k", model: "mistral-large-latest", client: http)
+    #expect(try await p.extractChunk(system: "s", user: "u").occupation == "Baker")
+}
+
 @Test func openAIProviderRetriesWithoutJSONSchema() async throws {
     let http = FakeHTTP()
     http.scripted = [
@@ -163,17 +200,94 @@ import Foundation
     }
 }
 
-@Test func anthropicProviderReadsToolUseAndSendsAuthHeaders() async throws {
+@Test func anthropicProviderReadsJSONOutputsAndSendsAuthHeaders() async throws {
     let http = FakeHTTP()
-    http.routes = [("v1/messages", 200, Data(#"{"content":[{"type":"text","text":"thinking"},{"type":"tool_use","name":"save_profile","input":{"occupation":"Chef","companies":[{"text":"Acme","sources":["s1"]}],"canHelpWith":["pastry"]}}]}"#.utf8))]
-    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-haiku", client: http)
+    // What a current model sends: a thinking block (empty by default) before the text block.
+    http.routes = [("v1/messages", 200, Data(#"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"occupation\":\"Chef\",\"summary\":null,\"companies\":[{\"text\":\"Acme\",\"sources\":[\"s1\"]}],\"achievements\":[],\"certificates\":[],\"experience\":[],\"canHelpWith\":[\"pastry\"]}"}]}"#.utf8))]
+    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-haiku-5-5", client: http)
     let f = try await p.extractChunk(system: "s", user: "u")
 
     #expect(f.occupation == "Chef"); #expect(f.companies.first?.sources == ["s1"]); #expect(f.canHelpWith == ["pastry"])
     #expect(http.requested.first == "https://api.anthropic.com/v1/messages")
     #expect(http.sentHeaders.first?["x-api-key"] == "sk-test")
     #expect(http.sentHeaders.first?["anthropic-version"] == "2023-06-01")
-    #expect(String(decoding: http.sentBodies[0], as: UTF8.self).contains("profile_facts"))
+    // Haiku has no server-side fallback, and must not be sent one.
+    #expect(http.sentHeaders.first?["anthropic-beta"] == nil)
+
+    let sent = try #require(try JSONSerialization.jsonObject(with: http.sentBodies[0]) as? [String: Any])
+    #expect(sent["tool_choice"] == nil)
+    #expect(sent["fallbacks"] == nil)
+    #expect(sent["max_tokens"] as? Int == AnthropicProvider.maxTokens)
+    let format = try #require((sent["output_config"] as? [String: Any])?["format"] as? [String: Any])
+    #expect(format["type"] as? String == "json_schema")
+    let schema = try #require(format["schema"] as? [String: Any])
+    let occupation = try #require((schema["properties"] as? [String: Any])?["occupation"] as? [String: Any])
+    // `["string", "null"]` goes out as the `anyOf` Anthropic's compiler expects.
+    #expect(occupation["type"] == nil)
+    #expect((occupation["anyOf"] as? [[String: String]])?.map { $0["type"] ?? "" } == ["string", "null"])
+}
+
+/// Opus 5.5 and Sonnet 5.5 answer a forced `tool_choice` with a 400, and their safety
+/// classifiers can decline: they get JSON outputs and Anthropic's default fallback.
+@Test func theCurrentSmartModelsGetJSONOutputsAndTheDefaultFallback() async throws {
+    for model in ["claude-sonnet-5-5", "claude-opus-5-5"] {
+        let http = FakeHTTP()
+        http.routes = [("v1/messages", 200, Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"verdict\":\"yes\"}"}]}"#.utf8))]
+        let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: model, client: http)
+        _ = try await p.complete(system: "s", user: "u", schemaJSON: judgeSchema, schemaName: "judge_verdict")
+        let sent = try #require(try JSONSerialization.jsonObject(with: http.sentBodies[0]) as? [String: Any])
+        #expect(sent["model"] as? String == model)
+        #expect(sent["tool_choice"] == nil)
+        #expect(sent["fallbacks"] as? String == "default")
+        #expect(http.sentHeaders.first?["anthropic-beta"] == AnthropicProvider.fallbackBeta)
+    }
+    #expect(!AnthropicProvider.hasServerSideFallback("claude-haiku-5-5"))
+    #expect(!AnthropicProvider.hasServerSideFallback("claude-sonnet-4-6"))
+}
+
+/// A decline is a 200 with no usable content. It has to read as a decline, not as "no answer".
+@Test func aRefusalIsReportedAsOneBeforeTheContentIsRead() async throws {
+    let http = FakeHTTP()
+    http.routes = [("v1/messages", 200, Data(#"{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"general_harms"},"content":[]}"#.utf8))]
+    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-sonnet-5-5", client: http)
+    await #expect(throws: ProviderError.badResponse("Claude declined to answer this one (general_harms).")) {
+        _ = try await p.complete(system: "s", user: "u", schemaJSON: judgeSchema, schemaName: "judge_verdict")
+    }
+}
+
+/// A model from before JSON outputs says so in a 400. It still knows forced tool calls.
+@Test func aModelWithoutJSONOutputsGetsTheToolShapeOnce() async throws {
+    let http = FakeHTTP()
+    http.scripted = [
+        (400, Data(#"{"type":"error","error":{"type":"invalid_request_error","message":"output_config.format: not supported for this model"}}"#.utf8)),
+        (200, Data(#"{"stop_reason":"tool_use","content":[{"type":"text","text":"ok"},{"type":"tool_use","name":"judge_verdict","input":{"verdict":"yes"}}]}"#.utf8)),
+    ]
+    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-3-haiku", client: http)
+    let data = try await p.complete(system: "s", user: "u", schemaJSON: judgeSchema, schemaName: "judge_verdict")
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["verdict"] as? String == "yes")
+    #expect(http.sentBodies.count == 2)
+    let retry = String(decoding: http.sentBodies[1], as: UTF8.self)
+    #expect(retry.contains(#""tool_choice""#))
+    #expect(!retry.contains("output_config"))
+}
+
+/// What JSON outputs reject goes; the names of the user's own properties do not.
+@Test func theSchemaSentToAnthropicDropsOnlyWhatItsCompilerRejects() throws {
+    let narrowed = try #require(AnthropicSchema.strict(try SchemaJSON.value(AISchemas.judgement)) as? [String: Any])
+    let properties = try #require(narrowed["properties"] as? [String: Any])
+    let reason = try #require(properties["reason"] as? [String: Any])
+    #expect(reason["maxLength"] == nil)
+    #expect(reason["type"] as? String == "string")
+    #expect(narrowed["additionalProperties"] as? Bool == false)
+    #expect(narrowed["required"] as? [String] == ["candidateId", "confidence", "reason"])
+
+    let odd = #"{"type":"object","properties":{"pattern":{"type":"string","pattern":"^a"},"minimum":{"type":"integer","minimum":3}},"required":["pattern","minimum"],"additionalProperties":false}"#
+    let kept = try #require(AnthropicSchema.strict(try SchemaJSON.value(odd)) as? [String: Any])
+    let keptProperties = try #require(kept["properties"] as? [String: Any])
+    #expect(Set(keptProperties.keys) == ["pattern", "minimum"])
+    #expect((keptProperties["pattern"] as? [String: Any])?["pattern"] == nil)
+    #expect((keptProperties["minimum"] as? [String: Any])?["minimum"] == nil)
 }
 
 @Test func factoryBuildsProvidersOrSaysWhyItCannot() throws {
@@ -232,7 +346,9 @@ import Foundation
     await #expect(throws: ProviderError.self) {
         try await CLIRunner.run(executable: "/bin/sleep", arguments: ["37"], stdin: nil, timeout: 0.2)
     }
-    #expect(Date().timeIntervalSince(start) < 4)  // generous: builds and parallel tests share this machine
+    // Well under the 37 s sleep: proves the child was killed, not waited out, without
+    // failing when the whole suite shares a busy machine.
+    #expect(Date().timeIntervalSince(start) < 15)
 
     try await Task.sleep(for: .milliseconds(500))
     let survivors = try await CLIRunner.run(executable: "/usr/bin/pgrep", arguments: ["-f", "sleep 37"], stdin: nil)
@@ -305,18 +421,17 @@ private let judgeSchema = #"{"additionalProperties":false,"properties":{"verdict
     #expect(!retry.contains("occupation"))
 }
 
-@Test func anthropicCompleteSendsSchemaAsToolAndReturnsItsInput() async throws {
+@Test func anthropicCompleteSendsThisSchemaAndReturnsTheAnswer() async throws {
     let http = FakeHTTP()
-    http.routes = [("v1/messages", 200, Data(#"{"content":[{"type":"text","text":"thinking"},{"type":"tool_use","name":"judge_verdict","input":{"verdict":"yes"}}]}"#.utf8))]
-    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-haiku", client: http)
+    http.routes = [("v1/messages", 200, Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"verdict\":\"yes\"}"}]}"#.utf8))]
+    let p = AnthropicProvider(spec: ProviderCatalog.spec("anthropic")!, apiKey: "sk-test", model: "claude-haiku-5-5", client: http)
 
     let data = try await p.complete(system: "s", user: "u", schemaJSON: judgeSchema, schemaName: "judge_verdict")
     let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(object["verdict"] as? String == "yes")
 
     let sent = String(decoding: http.sentBodies[0], as: UTF8.self)
-    #expect(sent.contains(#""input_schema""#))
-    #expect(sent.contains(#""name":"judge_verdict""#))
+    #expect(sent.contains(#""output_config""#))
     #expect(sent.contains(#""verdict""#))
     #expect(!sent.contains("occupation"))
 }

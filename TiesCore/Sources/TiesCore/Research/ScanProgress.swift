@@ -26,6 +26,10 @@ public struct ScanProgress: Sendable, Equatable {
     /// A run-level warning worth showing above the progress, e.g. that web search has been
     /// switched off after repeated challenges. `nil` when there is nothing to say.
     public var notice: String?
+    /// The search engine that refused the run's key, once it has — carried on every later
+    /// event and on the final one, so a screen can stop at the end of the run and say which key
+    /// to fix instead of moving on as though the web had answered. `nil` while every key works.
+    public var keyRefusal: KeyRefusal?
 
     public init(
         completed: Int,
@@ -35,7 +39,8 @@ public struct ScanProgress: Sendable, Equatable {
         finished: Bool = false,
         stage: String? = nil,
         finishedStages: [String] = [],
-        notice: String? = nil
+        notice: String? = nil,
+        keyRefusal: KeyRefusal? = nil
     ) {
         self.completed = completed
         self.total = total
@@ -45,5 +50,40 @@ public struct ScanProgress: Sendable, Equatable {
         self.stage = stage
         self.finishedStages = finishedStages
         self.notice = notice
+        self.keyRefusal = keyRefusal
+    }
+}
+
+/// A search engine that would not take the key it was given: which engine, whether it said the
+/// key was wrong or merely out of credit, and where the searches went instead.
+///
+/// Structured rather than left in the notice's words, because the Scan screen decides from it
+/// whether a finished run is a success it can move on from, and Settings marks the engine's key
+/// as refused from it. Matching on a sentence for either would break the day the sentence did.
+public struct KeyRefusal: Sendable, Equatable {
+    /// The engine whose key was refused, by id ("tavily", "exa").
+    public var engineId: String
+    /// True when the engine took the key but said there was no credit left on it.
+    public var outOfCredit: Bool
+    /// The engine the searches went to instead, by id, or `nil` when there was none and the
+    /// people it would have searched were left for another run.
+    public var fallbackId: String?
+
+    public init(engineId: String, outOfCredit: Bool, fallbackId: String?) {
+        self.engineId = engineId
+        self.outOfCredit = outOfCredit
+        self.fallbackId = fallbackId
+    }
+
+    /// The engine's name the way the picker shows it.
+    public var engine: String { SearchBackendName.display(engineId) }
+
+    /// The one line for the banner over the progress.
+    public var notice: String {
+        Scanner.keyRefusedNotice(
+            engine: engine,
+            fallback: fallbackId.map(SearchBackendName.display),
+            outOfCredit: outOfCredit
+        )
     }
 }

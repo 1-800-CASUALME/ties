@@ -12,8 +12,26 @@ public actor Scanner {
     /// the rest of the run.
     public static let searchSkippedNotice = "The search engine is blocking searches, so the rest of this run skips the web. Switch engine or research again later."
 
+    /// How many refusals in a row it takes to stop trusting the key. Three, not one: a single
+    /// 403 can be a rate limit wearing the wrong status code, and swapping engines over that
+    /// would cost more than waiting.
+    public static let maxKeyFailures = 3
+
+    /// Shown once an engine has refused the key `maxKeyFailures` times: what happened, and what
+    /// the run is doing about it. Built here rather than at the call site so the Scan screen —
+    /// and the tests — can match on the exact words.
+    public static func keyRefusedNotice(engine: String, fallback: String?, outOfCredit: Bool = false) -> String {
+        let what = outOfCredit ? "\(engine) says your key has no credit left." : "\(engine) refused your key."
+        guard let fallback else {
+            return "\(what) The rest of this run skips the web."
+        }
+        return "\(what) Searching \(fallback) instead."
+    }
+
     private let store: Store
-    private let probes: [any Probe]
+    /// Mutable because a search probe whose key is refused is swapped, once, for one pointed at
+    /// `searchFallback` — the rest of the run keeps its shape, on an engine that answers.
+    private var probes: [any Probe]
     private let client: any HTTPClient
     private let weights: ScoringWeights
     /// How deeply each person is researched. Quick skips web search entirely for anyone whose
@@ -27,6 +45,10 @@ public actor Scanner {
     /// §5). `nil` means no cap. Defaults to the mode's own budget; an `init` parameter so tests
     /// can shorten it to something a test can wait out.
     private let perPersonBudget: Duration?
+    /// The engine to continue on when the chosen one refuses the key — DuckDuckGo in the app,
+    /// which needs none. `nil` means there is nowhere to go and the rest of the run skips the
+    /// web, which is still better than a scan that silently finds nothing.
+    private let searchFallback: (any SearchBackend)?
     private let clock = ContinuousClock()
 
     private var paused = false
@@ -36,6 +58,19 @@ public actor Scanner {
     private var challenges: [String: Int] = [:]
     private let maxChallenges = 2
     private var skippedProbes: Set<String> = []
+    /// Consecutive key refusals in this run, counted across everybody rather than per person: a
+    /// wrong key is wrong for all of them, and a per-person count would take `concurrency`
+    /// times as many people to reach the limit. Reset by any search probe that does answer.
+    private var keyFailures = 0
+    /// True once the swap has happened. However many refusals follow, the fallback is applied
+    /// exactly once per run.
+    private var fallbackApplied = false
+    /// The refusal the run has to own up to, repeated on every later event so somebody who
+    /// looks up mid-run still sees it, and on the final event so the screen does not move on.
+    private var keyRefusal: KeyRefusal?
+    /// The last search engine to refuse its key in this run, kept for a run too short to reach
+    /// `maxKeyFailures`: re-researching one person meets the refusal once, and must still say so.
+    private var lastRefusal: (engineId: String, outOfCredit: Bool)?
     private var continuation: AsyncStream<ScanProgress>.Continuation?
     /// The `Task` running the active `execute(personIds:)`. Kept so a run in progress is
     /// visible/trackable beyond just the continuation; `run(personIds:)` is rejected while this
@@ -52,7 +87,8 @@ public actor Scanner {
         mode: ScanMode = .thorough,
         concurrency: Int = 4,
         challengeBackoff: Duration = .seconds(60),
-        perPersonBudget: Duration? = nil
+        perPersonBudget: Duration? = nil,
+        searchFallback: (any SearchBackend)? = nil
     ) {
         self.store = store
         self.probes = probes
@@ -62,6 +98,13 @@ public actor Scanner {
         self.concurrency = concurrency
         self.challengeBackoff = challengeBackoff
         self.perPersonBudget = perPersonBudget ?? mode.perPersonBudget
+        self.searchFallback = searchFallback
+    }
+
+    /// The run-level warning to hang on the next progress event. A refused key outranks a bot
+    /// wall, because it is the one the user can do something about.
+    private var currentNotice: String? {
+        keyRefusal?.notice ?? (skippedProbes.isEmpty ? nil : Scanner.searchSkippedNotice)
     }
 
     /// Starts scanning `personIds` and returns immediately with a stream of progress events.
@@ -88,6 +131,10 @@ public actor Scanner {
         self.cancelled = false
         self.challenges = [:]
         self.skippedProbes = []
+        self.keyFailures = 0
+        self.fallbackApplied = false
+        self.keyRefusal = nil
+        self.lastRefusal = nil
         self.paused = false
 
         runTask = Task {
@@ -149,7 +196,7 @@ public actor Scanner {
             while let finishedName = await group.next() {
                 inFlight -= 1
                 completed += 1
-                continuation?.yield(ScanProgress(completed: completed, total: total, currentName: finishedName, finished: false, notice: skippedProbes.isEmpty ? nil : Scanner.searchSkippedNotice))
+                continuation?.yield(ScanProgress(completed: completed, total: total, currentName: finishedName, finished: false, notice: currentNotice, keyRefusal: keyRefusal))
 
                 // The pause gate sits immediately before `startNext()` (not before this whole
                 // block) so a completion that arrives while paused is still counted and
@@ -163,7 +210,18 @@ public actor Scanner {
             }
         }
 
-        continuation?.yield(ScanProgress(completed: completed, total: total, finished: true, notice: skippedProbes.isEmpty ? nil : Scanner.searchSkippedNotice))
+        // A run that ends on refusals, with nothing since that answered, has a bad key whether
+        // or not it lasted long enough to reach `maxKeyFailures` — one person researched again
+        // meets the refusal exactly once. The people it met were searched on the fallback or
+        // left failed; either way the run is not a success to move on from in silence.
+        if keyRefusal == nil, keyFailures > 0, let lastRefusal {
+            keyRefusal = KeyRefusal(
+                engineId: lastRefusal.engineId,
+                outOfCredit: lastRefusal.outOfCredit,
+                fallbackId: searchFallback?.id
+            )
+        }
+        continuation?.yield(ScanProgress(completed: completed, total: total, finished: true, notice: currentNotice, keyRefusal: keyRefusal))
         finishStream()
     }
 
@@ -231,7 +289,9 @@ public actor Scanner {
                 return displayName
             }
 
-            let channels = try store.channels(personId: personId)
+            // The channels research is allowed to see: a person in a group the user marked
+            // private keeps their email and phone out of every query.
+            let channels = try store.researchChannels(personId: personId)
             let signals = try? store.signals(personId: personId)
             let probeInput = ProbeInput(person: person, channels: channels, signals: signals)
             // A local binding, because the closures the budget runs the probes in are
@@ -241,6 +301,8 @@ public actor Scanner {
             var findings: [ProbeFinding] = []
             var errors: [String] = []
             var finishedStages: [String] = []
+            /// The engine refused this person's search and there was no other to ask.
+            var webRefused = false
 
             // The page probe can run twice for one person — once on the links they shared, once
             // on the URLs on their contact card — and the progress line should say "their pages"
@@ -277,7 +339,7 @@ public actor Scanner {
                 continuation?.yield(ScanProgress(
                     completed: completed, total: total, currentName: displayName, finished: false,
                     stage: pageProbe.displayName, finishedStages: finishedStages,
-                    notice: skippedProbes.isEmpty ? nil : Scanner.searchSkippedNotice
+                    notice: currentNotice, keyRefusal: keyRefusal
                 ))
                 do {
                     findings += try await withinBudget(deadline) {
@@ -302,12 +364,15 @@ public actor Scanner {
                 continuation?.yield(ScanProgress(
                     completed: completed, total: total, currentName: displayName, finished: false,
                     stage: probe.displayName, finishedStages: finishedStages,
-                    notice: skippedProbes.isEmpty ? nil : Scanner.searchSkippedNotice
+                    notice: currentNotice, keyRefusal: keyRefusal
                 ))
                 do {
                     let result = try await withinBudget(deadline) { try await probe.run(probeInput, client: client) }
                     findings.append(contentsOf: result)
                     challenges[probe.id] = 0
+                    // "Consecutive" means what it says: an engine that answers has earned back
+                    // the benefit of the doubt for the next three.
+                    if probe is SearchProbe { keyFailures = 0 }
                     finishStage(probe.displayName)
                 } catch is BudgetExceeded {
                     recordBudgetExceeded(from: position)
@@ -319,7 +384,7 @@ public actor Scanner {
                         continuation?.yield(ScanProgress(
                             completed: completed, total: total, currentName: displayName, finished: false,
                             stage: probe.displayName, finishedStages: finishedStages,
-                            notice: Scanner.searchSkippedNotice
+                            notice: currentNotice, keyRefusal: keyRefusal
                         ))
                         continue
                     }
@@ -361,6 +426,50 @@ public actor Scanner {
                             errors.append("\(probe.id): \(error)")
                         }
                     }
+                } catch let error as SearchBackendError where error.isKeyProblem {
+                    // A refused or exhausted key fails every query the same way, so the run
+                    // stops asking that engine rather than filling a progress bar with nothing.
+                    errors.append("\(probe.id): \(error)")
+                    keyFailures += 1
+                    let searchProbe = probe as? SearchProbe
+                    if let searchProbe {
+                        lastRefusal = (searchProbe.backendId, error == .outOfCredit)
+                    }
+                    if keyFailures >= Scanner.maxKeyFailures, !fallbackApplied, let searchProbe {
+                        fallbackApplied = true
+                        if let searchFallback {
+                            probes[position] = SearchProbe(backend: searchFallback, mode: mode)
+                        } else {
+                            skippedProbes.insert(probe.id)
+                        }
+                        keyRefusal = KeyRefusal(
+                            engineId: searchProbe.backendId,
+                            outOfCredit: error == .outOfCredit,
+                            fallbackId: searchFallback?.id
+                        )
+                        continuation?.yield(ScanProgress(completed: completed, total: total, currentName: displayName, finished: false, stage: probe.displayName, finishedStages: finishedStages, notice: currentNotice, keyRefusal: keyRefusal))
+                    }
+                    // This person's own search was the one refused, and nothing after this
+                    // point would search for them again: the swap above only helps whoever
+                    // starts next. So they are searched on the free engine now, while their
+                    // budget still runs — the people before the third refusal were exactly the
+                    // ones a scan used to mark done with nothing from the web. With nowhere to
+                    // fall back to, they end failed instead, so the next run picks them up.
+                    if searchProbe != nil {
+                        if let searchFallback, !cancelled {
+                            let rescue = SearchProbe(backend: searchFallback, mode: mode)
+                            do {
+                                findings += try await withinBudget(deadline) { try await rescue.run(probeInput, client: client) }
+                                finishStage(probe.displayName)
+                            } catch is BudgetExceeded {
+                                recordBudgetExceeded(from: position)
+                            } catch {
+                                errors.append("\(probe.id) on \(searchFallback.id): \(error)")
+                            }
+                        } else {
+                            webRefused = true
+                        }
+                    }
                 } catch {
                     errors.append("\(probe.id): \(error)")
                 }
@@ -375,8 +484,11 @@ public actor Scanner {
                 evidence: scored.flatMap(\.evidence),
                 pages: scored.flatMap(\.pages)
             )
+            // Searched without the web because the key was refused is not done: failed, so
+            // the next run (after the key is fixed) researches them again rather than skipping
+            // a person whose candidates came from everything except the search.
             try store.setJob(
-                kind: .scan, personId: personId, state: .done,
+                kind: .scan, personId: personId, state: webRefused ? .failed : .done,
                 error: errors.isEmpty ? nil : errors.joined(separator: "; ")
             )
         } catch {

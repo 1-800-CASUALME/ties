@@ -76,3 +76,43 @@ extension Store {
         }
     }
 }
+
+// MARK: - Triage
+
+extension Store {
+    /// Writes what the triage pass found — `lastContact` and `interactions` — for a batch of
+    /// people, in one transaction (triage design §3).
+    ///
+    /// Only those two columns. A person whose signals a collection pass has already filled keeps
+    /// their aliases, honorifics, titles, companies, links, phones, emails, sources and the
+    /// address book's contribution exactly as they were: triage runs *before* Select, and the
+    /// collection pass that fills the rest runs after, so this must never be the write that
+    /// erases it. A person with no row yet gets one holding these two numbers and nothing else.
+    ///
+    /// No FTS rewrite: neither column is searchable text, so the index has nothing to relearn.
+    public func upsertRecencyBatch(_ rows: [(personId: String, recency: Recency)]) throws {
+        guard !rows.isEmpty else { return }
+        try writer.write { db in
+            for (personId, recency) in rows {
+                if var existing = try SignalRow.fetchOne(db, key: personId) {
+                    existing.lastContact = recency.lastContact
+                    existing.interactions = recency.interactions
+                    try existing.update(db)
+                } else {
+                    var fresh = try SignalRow(
+                        LocalSignals(
+                            personId: personId,
+                            lastContact: recency.lastContact,
+                            interactions: recency.interactions
+                        )
+                    )
+                    // No collection pass has run for this person: the row holds two numbers a
+                    // sweep counted, not signals anybody collected, and dating it now would tell
+                    // the pass that follows there was nothing left to read.
+                    fresh.collectedAt = .distantPast
+                    try fresh.insert(db)
+                }
+            }
+        }
+    }
+}

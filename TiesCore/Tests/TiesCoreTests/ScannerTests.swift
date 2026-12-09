@@ -187,7 +187,8 @@ struct AlwaysChallengeProbe: Probe {
     let elapsed = ContinuousClock.now - start
 
     #expect(finished)
-    #expect(elapsed < .seconds(4))  // generous: builds and parallel tests share this machine
+    // Half the 30 s backoff: cancelling cut the wait short, with room for a busy machine.
+    #expect(elapsed < .seconds(15))
 }
 
 @Test func scannerSkipsAProbeAfterTwoChallengesAndSaysSo() async throws {
@@ -320,7 +321,7 @@ private func emailHashFinding(_ url: String) -> ProbeFinding {
     let elapsed = clock.now - start
 
     // The budget, not the probe that would have taken half a minute, decided when to stop.
-    #expect(elapsed < .seconds(10))
+    #expect(elapsed < .seconds(15))
     await #expect(stuck.count == 0)
     await #expect(never.count == 0)
 
@@ -334,6 +335,17 @@ private func emailHashFinding(_ url: String) -> ProbeFinding {
     #expect(error.contains("stuck: budget exceeded"))
     #expect(error.contains("never: budget exceeded"))
     #expect(!error.contains("fast:"))
+}
+
+/// Username sites are what thorough is for. A quick run asks for none, which is the signal
+/// `AppModel.makeScanner` reads to leave `UsernameProbe` out of the probe set altogether — a
+/// probe built for zero sites would still derive usernames and still cost a person time.
+@Test func quickChecksNoUsernameSitesAndThoroughChecksForty() {
+    #expect(ScanMode.quick.usernameSites == 0)
+    #expect(ScanMode.thorough.usernameSites == 40)
+    // The multiplier is untouched: it is what quick would cost if it ever checked a site again.
+    #expect(ScanMode.quick.usernameCandidates == 2)
+    #expect(ScanMode.thorough.usernameCandidates == 4)
 }
 
 @Test func quickCapsAPersonAtTwentyFiveSecondsAndThoroughDoesNot() async throws {

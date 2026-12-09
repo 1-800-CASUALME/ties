@@ -54,11 +54,39 @@ extension Store {
         }
     }
 
-    public func allEmbeddings() throws -> [(personId: String, vector: [Float])] {
-        let rows = try writer.read { db in try ProfileRow.fetchAll(db) }
+    /// Every stored vector written by `embedderId`. Cosine similarity between vectors from two
+    /// different embedders is a number without a meaning, so the caller names the space it can
+    /// read and gets nothing else; `nil` asks for every vector regardless, which only a caller
+    /// that isn't comparing them (a count, a migration) should want.
+    public func allEmbeddings(embedderId: String?) throws -> [(personId: String, vector: [Float])] {
+        let rows = try writer.read { db in
+            let request = ProfileRow.filter(Column("embedding") != nil)
+            guard let embedderId else { return try request.fetchAll(db) }
+            return try request.filter(Column("embedderId") == embedderId).fetchAll(db)
+        }
         return rows.compactMap { row in
             guard let data = row.embedding else { return nil }
             return (personId: row.personId, vector: ProfileRow.decodeEmbedding(data))
+        }
+    }
+
+    /// How many profiles each embedder wrote a vector for, keyed by `Embedder.id` — with `nil`
+    /// counting the pre-0.3 rows that never recorded one. What the settings screen reads to say
+    /// how much of the index the running embedder can actually search.
+    public func embedderIds() throws -> [String?: Int] {
+        try writer.read { db in
+            // Counted in SQL rather than by fetching the rows: this is a count of vectors, and
+            // loading every one of them to arrive at it would read the whole index off disk.
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT embedderId, COUNT(*) AS count FROM profile
+                WHERE embedding IS NOT NULL GROUP BY embedderId
+                """
+            )
+            return rows.reduce(into: [String?: Int]()) { counts, row in
+                counts[row["embedderId"] as String?] = row["count"] as Int
+            }
         }
     }
 

@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 /// The outward-facing things the detail view can do with a person: hand a number or an address
 /// to whichever app the user has set for it, and package the whole person up as a vCard.
 ///
-/// Every one of these is a URL scheme macOS routes itself, so Ties never has to know — or ask
-/// for permission to know — which app answers a phone call or writes mail on this Mac.
+/// Every one of these is a URL macOS routes itself, so Ties never has to know — or ask for
+/// permission to know — which app answers a phone call, writes mail, or opens a WhatsApp chat
+/// on this Mac.
 enum Actions {
     static func call(_ phone: String) {
         open("tel:", dialable(phone))
@@ -24,6 +25,20 @@ enum Actions {
 
     static func mail(_ email: String) {
         open("mailto:", email.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// WhatsApp, which is the one of these that isn't a URL scheme: `wa.me` carries the number in
+    /// the path, in E.164 without the `+` — exactly what `Channel.normalized` holds once the plus
+    /// is off. Built here rather than handed to `open(_:_:)`, whose percent-encoding is for a
+    /// scheme's payload; a run of digits has nothing in it to encode.
+    ///
+    /// macOS opens `https://wa.me/…` in WhatsApp when it is installed and in the browser when it
+    /// isn't, and the browser page offers the app — so this works either way without Ties having
+    /// to know which.
+    static func whatsapp(_ phone: String) {
+        let digits = dialable(phone).replacingOccurrences(of: "+", with: "")
+        guard !digits.isEmpty, let url = URL(string: "https://wa.me/" + digits) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     /// A person as a shareable `.vcf`: their name and contact details, plus what the research

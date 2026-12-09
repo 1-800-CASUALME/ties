@@ -27,13 +27,16 @@ public struct SearchProbe: Probe {
             let hits: [SearchHit]
             do {
                 hits = try await backend.search(query)
-            } catch SearchBackendError.challenge {
-                // The backend hit a bot wall — rethrow so the scanner can back off instead of
-                // continuing to hammer it with the remaining queries.
-                throw SearchBackendError.challenge
+            } catch let error as SearchBackendError where error == .challenge || error.isKeyProblem {
+                // A bot wall is about the engine and a refused (or exhausted) key is about the
+                // key: both will meet every remaining query exactly as they met this one.
+                // Rethrow, so the scanner can back off or fall back, instead of quietly
+                // working through a list of queries that cannot succeed and reporting a
+                // finished scan on which the web contributed nothing.
+                throw error
             } catch {
-                // Any other per-query failure (timeout, transport, unauthorized) doesn't stop
-                // the other queries from running.
+                // Any other per-query failure (a timeout, a transport hiccup) doesn't stop the
+                // other queries from running.
                 continue
             }
 
@@ -150,4 +153,14 @@ public struct SearchProbe: Probe {
         guard let rawHost = url.host?.lowercased() else { return nil }
         return rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
     }
+}
+
+extension SearchProbe {
+    /// Which backend this probe asks. The backend itself stays private; only its id escapes,
+    /// because a notice about a refused key has to name the engine the user pasted one for.
+    ///
+    /// A backend that wraps others answers with the id of the one whose failures it passes on
+    /// — `FanOutSearchBackend` reports its primary — so this stays the name of the engine the
+    /// user can actually go and fix, however the query was really sent.
+    public var backendId: String { backend.id }
 }

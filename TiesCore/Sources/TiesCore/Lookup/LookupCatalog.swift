@@ -21,10 +21,6 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
     /// True when this entry is a described endpoint rather than a coded integration: the user
     /// supplies the URL, and `CustomLookupProvider` does the calling.
     public let usesCustomEndpoint: Bool
-    /// The mapping this service's answers usually need, filled in for the user. Never an
-    /// endpoint: a preset saves the tedious half — which key in the reply is the name, which is
-    /// the count — and leaves the half only the user's own access can supply.
-    public let preset: CustomLookupConfig?
 
     public init(
         id: String,
@@ -35,8 +31,7 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
         secretLabel: String,
         keyURL: String? = nil,
         coverage: String,
-        usesCustomEndpoint: Bool = false,
-        preset: CustomLookupConfig? = nil
+        usesCustomEndpoint: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -47,7 +42,6 @@ public struct LookupSpec: Identifiable, Sendable, Hashable {
         self.keyURL = keyURL
         self.coverage = coverage
         self.usesCustomEndpoint = usesCustomEndpoint
-        self.preset = preset
     }
 }
 
@@ -119,23 +113,7 @@ public struct CustomLookupConfig: Codable, Sendable, Hashable {
 /// The lookup services Ties knows how to talk to.
 public enum LookupCatalog {
     public static let twilioId = "twilio"
-    public static let getcontactId = "getcontact"
     public static let customId = "custom-lookup"
-
-    /// The shape a "what do other people save this number as" service answers in: a list of
-    /// labels, each with how many people used it. It is the mapping, not the service — there is
-    /// no URL here, and there is no token here.
-    static let tagServicePreset = CustomLookupConfig(
-        urlTemplate: "",
-        headerName: "Authorization",
-        headerTemplate: "{key}",
-        namesPath: "result.tags[]",
-        nameField: "tag",
-        countField: "count",
-        tagsPath: "",
-        tagField: nil,
-        namesAreCrowd: true
-    )
 
     public static let all: [LookupSpec] = [
         LookupSpec(
@@ -146,17 +124,6 @@ public enum LookupCatalog {
             secretLabel: "Auth Token",
             keyURL: "https://www.twilio.com/console",
             coverage: "The name registered to the line (CNAM), plus carrier and line type. Caller name is United States only; carrier and line type are worldwide. Billed per lookup, including lookups that find nothing."
-        ),
-        LookupSpec(
-            id: getcontactId,
-            name: "GetContact",
-            fallbackSymbol: "person.2.badge.key.fill",
-            identifierLabel: nil,
-            secretLabel: "Key",
-            keyURL: "https://business.getcontact.com/",
-            coverage: "The names other people saved a number under. Ties ships no endpoint and no token for it: GetContact has no public API, and the unofficial ones work by uploading your whole address book — which Ties will not do. Bring access you already have, paste its URL, and the reply is already mapped for you.",
-            usesCustomEndpoint: true,
-            preset: tagServicePreset
         ),
         LookupSpec(
             id: customId,
@@ -171,6 +138,51 @@ public enum LookupCatalog {
 
     public static func spec(_ id: String) -> LookupSpec? {
         all.first { $0.id == id }
+    }
+
+    // MARK: - Rows that have left
+
+    /// What a service was called after its row was dropped.
+    ///
+    /// An id is a storage key and outlives the row: an endpoint and a key saved under one are
+    /// still on the user's Mac after Ties stops listing it, and the pane that offers them back
+    /// should name the service the way the user knew it rather than print a catalogue id at
+    /// them. A tombstone only — there is no spec, no logo and nothing to call here.
+    public static let retiredNames: [String: String] = ["getcontact": "GetContact"]
+
+    /// The name to show for an id, whether or not this build still has a row for it.
+    public static func displayName(_ id: String) -> String {
+        spec(id)?.name ?? retiredNames[id] ?? id
+    }
+
+    /// The services named by saved per-service endpoint keys that this build has no row for.
+    ///
+    /// Kept here, and kept pure, because "does this build list that id" is the catalogue's
+    /// question and because this is the one piece of the retirement path that decides whether a
+    /// stranded endpoint can still be reached from the UI at all. Reading it off the saved keys
+    /// rather than off the saved *choice* is the point: the choice moves the moment any tile is
+    /// tapped, and an offer that went away on a mis-tap would take the way back with it.
+    ///
+    /// - Parameters:
+    ///   - keys: every key in the app's preferences, as stored.
+    ///   - prefix: the prefix those per-service endpoint keys carry.
+    ///   - adopted: ids whose endpoint has already been copied across, and which are therefore
+    ///     no longer waiting for anything.
+    /// - Returns: every match, sorted. Every one, because a build that drops two rows at once
+    ///   strands two endpoints and answering with one of them would hide the other for good;
+    ///   sorted, so the pane lists them the same way twice running.
+    public static func retiredIds(
+        inKeys keys: some Sequence<String>,
+        prefix: String,
+        adopted: Set<String> = []
+    ) -> [String] {
+        var ids: Set<String> = []
+        for key in keys where key.hasPrefix(prefix) {
+            let id = String(key.dropFirst(prefix.count))
+            guard !id.isEmpty, spec(id) == nil, !adopted.contains(id) else { continue }
+            ids.insert(id)
+        }
+        return ids.sorted()
     }
 
     /// Keychain accounts, namespaced so a lookup key and an AI key of the same provider name
