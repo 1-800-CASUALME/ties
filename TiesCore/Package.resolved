@@ -1,5 +1,5 @@
 {
-  "originHash" : "fc6d0f2ff51da2fb8d012437ac73764eaa87a70251ec2ea2149f5d17c73d0a07",
+  "originHash" : "415dda96a983c836ad3990ea08b1711d1c8fdb1823d5d6f91f56ff2d32a2e7f3",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "15c27dbf811e96b9fe48525389ffe042adb9f8cb",
         "version" : "5.0.9"
+      }
+    },
+    {
+      "identity" : "pro-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/1-800-CASUALME/pro-kit",
+      "state" : {
+        "revision" : "0d08461cd2c08fffe8cd6726c7f1ccf0d011f3bd",
+        "version" : "0.1.0"
       }
     },
     {
