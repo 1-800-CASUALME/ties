@@ -309,19 +309,23 @@ web says.
 
 ## Free and Pro
 
-> **Proposal.** Nothing here is built, and nothing is for sale. This is the model all of Asim's
-> apps are meant to share, written down so it can be argued with.
-
 - **Free, forever, MIT:** everything in this repository — the wizard, the research, the local
-  sources, search, every AI provider with your own key, the MCP server. Nothing that is free
-  today moves behind a payment, and anyone can build it from source.
-- **Pro, paid:** extras that cost money to run or that do work for you. Candidates: AI and
-  search without bringing your own keys; keeping the network fresh on a schedule (who changed
-  jobs, who moved to your city); an assistant that drafts the introductions and follow-ups for
-  you to approve; sync between your Macs, end-to-end encrypted.
-- **How it would be sold:** a one-time purchase for the extras that run on your Mac, or a
-  monthly subscription for the ones that need a server. Every Pro feature that touches a
-  contact would be off until switched on and would say where the data goes, the way Lookup does.
+  sources, search, drafting a message, smart lists, every AI provider with your own key, the MCP
+  server. Nothing that is free today moves behind a payment, and anyone can build it from source.
+- **Ties Pro, a one-time licence** (planned at $29 at launch, then $39; also in a $59 bundle with
+  Asim's other apps): extras that do work for you, on your Mac, with your own keys. Planned:
+  keeping the network fresh on a schedule, and an assistant that drafts introductions and
+  follow-ups for you to approve. Neither is built yet. Every Pro feature that touches a contact
+  will be off until switched on and will say where the data goes, the way Lookup does.
+- **Never sold:** hosted lookups of people. Research stays on your Mac.
+- **Later, maybe monthly:** things that need a server, such as end-to-end encrypted sync between
+  your Macs.
+
+The licence screen is in **Settings › Pro**: paste a key, buy one, restore it, or free this Mac.
+A key works on up to three Macs. It comes from [ProKit](https://github.com/1-800-CASUALME/pro-kit),
+which checks keys with [Polar](https://polar.sh). Polar gets the key, this Mac's name and the
+Ties and macOS versions, never anything from your contacts. The Polar ids live in
+`TiesCore/Sources/TiesPro/ProConfig+Ties.swift`, and `make test` checks them.
 
 ## What's next
 

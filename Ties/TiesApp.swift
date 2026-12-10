@@ -1,15 +1,20 @@
 import AppKit
 import SwiftUI
 import TiesCore
+import TiesPro
 
 @main
 struct TiesApp: App {
     @State private var model = AppModel()
+    /// Ties Pro, from a Polar licence key. Asks Polar only when a key is on this Mac.
+    @StateObject private var pro = Pro(config: .ties)
 
     var body: some Scene {
         WindowGroup(id: "main") {
             RootView()
                 .environment(model)
+                .environmentObject(pro)
+                .task { pro.startChecking() }
         }
         // `.contentMinSize` rather than `.contentSize`: the gallery's column count is a function
         // of how wide the window is allowed to get, and a window tied to its content's ideal size
@@ -45,6 +50,7 @@ struct TiesApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .environmentObject(pro)
         }
     }
 }

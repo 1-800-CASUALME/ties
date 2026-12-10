@@ -18,6 +18,8 @@ targets:
     dependencies:
       - package: TiesCore
         product: TiesCore
+      - package: TiesCore
+        product: TiesPro
     info:
       path: Ties/Info.plist
       properties:

@@ -4,7 +4,7 @@ import TiesCore
 
 /// The Settings scene: where the database lives and what to do with it, which AI reads the
 /// pages, which search engine finds them, what this Mac is allowed to read, and — empty until
-/// somebody fills it — which outside service may be asked whose number this is.
+/// somebody fills it — which outside service may be asked whose number this is. Last, Ties Pro.
 struct SettingsView: View {
     var body: some View {
         TabView {
@@ -20,6 +20,8 @@ struct SettingsView: View {
                 .tabItem { Label("Lookup", systemImage: "antenna.radiowaves.left.and.right") }
             AgentsSettingsView()
                 .tabItem { Label("Agents", systemImage: "terminal") }
+            ProSettingsView()
+                .tabItem { Label("Pro", systemImage: "checkmark.seal") }
         }
         .frame(width: 600, height: 480)
     }
