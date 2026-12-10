@@ -4,18 +4,18 @@ import Foundation
 // Ties Pro: the Polar settings and the names of what Pro unlocks. Nothing here is secret.
 //
 // ============================================================================================
-// PASTE YOUR POLAR SANDBOX IDS HERE, one line each. Until then Ties builds and runs:
-// Buy opens the wagtai storefront on sandbox.polar.sh, and no key activates.
+// Polar SANDBOX ids (wagt.ai org), filled 2026-12-10. Swap for production ids and set
+// sandbox: false before a paid release.
 // ============================================================================================
 enum PolarIDs {
     /// Catalog › Benefits › the Ties "License Keys" benefit (prefix TIES). A UUID.
-    static let benefit = "00000000-0000-0000-0000-000000000000" // PLACEHOLDER
+    static let benefit = "fce73155-5798-44e0-b001-b202aede35ae"
     /// Catalog › Products › Ties Pro, one-time ($29 at launch, then $39).
-    static let product = "PLACEHOLDER-ties-product-id"
+    static let product = "cce0ac74-d9b7-4886-91d4-3435f0872187"
     /// Catalog › Products › the $59 bundle, which carries all four apps' benefits.
-    static let bundleProduct = "PLACEHOLDER-bundle-product-id"
+    static let bundleProduct = "cc5fbdad-4562-488b-8f8b-2fee706bf9fa"
     /// Catalog › Checkout Links › the link for the Ties Pro product.
-    static let checkoutURL = "https://sandbox.polar.sh/wagtai" // PLACEHOLDER
+    static let checkoutURL = "https://sandbox-api.polar.sh/v1/checkout-links/polar_cl_7qcDzGoDcn1T5xmk0eu9rdp2hYi12CpplaAGC4NIyrb/redirect"
 }
 
 /// What Ties Pro unlocks, following the README's Free and Pro proposal: extras that do work
